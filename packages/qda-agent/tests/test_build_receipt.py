@@ -783,3 +783,91 @@ def test_the_run_target_is_the_schedulers_cards(monkeypatch):
     host = SimpleNamespace(sched=SimpleNamespace(cfg=SimpleNamespace(cards=[2, 3])))
     assert build_receipt._run_target(host).arch == "sm103"
     assert seen == [[2, 3]]
+
+
+def test_quark_trusted_build_preserves_backend_dispatch(tmp_path):
+    original = ckpt(tmp_path / "original")
+    r = Rig(tmp_path, model=str(original), require_build_receipt=True,
+            qda_cmd=[sys.executable, "-m", "qda_quark.cli"])
+    job, private = _trusted(r, "quark-native", source=original)
+    spec = json.loads((private / "request.json").read_text())
+    assert spec["backend"] == "quark"
+    assert build_receipt.backend(r.host) == "quark"
+QUARK_NO_MIXED = [sys.executable, "-m", "qda_quark.cli", "--no-mixed-precision"]
+
+
+def test_a_quark_program_with_its_options_is_quark_and_the_trusted_build_repeats_them(tmp_path):
+    """`prepare --no-mixed-precision` writes `python -m qda_quark.cli --no-mixed-precision`: still the Quark backend,
+    and the request carries the option so the judge's own build plans under it too."""
+    original = ckpt(tmp_path / "original")
+    r = Rig(tmp_path, model=str(original), require_build_receipt=True, qda_cmd=QUARK_NO_MIXED)
+    r.host.qda_argv = list(QUARK_NO_MIXED)
+    assert build_receipt.backend(r.host) == "quark"
+    assert build_receipt.quark_flags(r.host) == ["--no-mixed-precision"]
+    assert build_receipt.program(r.host)[0].endswith(Path(sys.executable).name)
+    _, private = _trusted(r, "quark-no-mixed", source=original)
+    spec = json.loads((private / "request.json").read_text())
+    assert spec["backend"] == "quark" and spec["quark_flags"] == ["--no-mixed-precision"]
+
+
+def test_a_quark_option_the_trusted_build_does_not_know_refuses_the_request(tmp_path):
+    original = ckpt(tmp_path / "original")
+    r = Rig(
+        tmp_path,
+        model=str(original),
+        require_build_receipt=True,
+        qda_cmd=[sys.executable, "-m", "qda_quark.cli", "--anything"],
+    )
+    r.host.qda_argv = [sys.executable, "-m", "qda_quark.cli", "--anything"]
+    with pytest.raises(ValueError, match="unknown qda-quark options"):
+        build_receipt.program(r.host)
+    (r.work / "x.yaml").write_text(f"model: {original}\nout: x\n")
+    reply = r.call("qda", "build", "x.yaml")
+    assert reply.exit != 0 and "unknown qda-quark options" in reply.stderr
+
+
+def test_the_trusted_quark_runner_passes_the_runs_options_to_trusted_build(tmp_path, monkeypatch):
+    """`main` starts `trusted_build(..., no_mixed_precision=...)` from the request's `quark_flags`."""
+    private = tmp_path / "private"
+    private.mkdir()
+    (tmp_path / "c.yaml").write_text("model: m\n")
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def job(spec):
+        seen["argv"] = spec.argv
+        raise Stop
+
+    monkeypatch.setattr(
+        build_receipt, "make_for_build", lambda level: type("L", (), {"job": staticmethod(job)})()
+    )
+    spec = {
+        "private": str(private),
+        "config": str(tmp_path / "c.yaml"),
+        "paths": [],
+        "overrides": [],
+        "forced": [],
+        "interpreter": sys.executable,
+        "base": str(tmp_path),
+        "backend": "quark",
+        "quark_flags": ["--no-mixed-precision"],
+        "env": {},
+        "cards": [0],
+        "gpus": False,
+        "cwd": str(tmp_path),
+        "root": str(tmp_path),
+        "readable": [],
+        "binds": {},
+        "host_written": [],
+        "run_dir": None,
+        "hide": [],
+        "isolation": {"level": "none"},
+    }
+    (private / "launch.json").write_text(json.dumps(spec))
+    with pytest.raises(Stop):
+        build_receipt.main(str(private / "launch.json"))
+    code, flags = seen["argv"][3], seen["argv"][-1]
+    assert "trusted_build(" in code and "no_mixed_precision=" in code and "sys.argv[6]" in code
+    assert json.loads(flags) == ["--no-mixed-precision"]

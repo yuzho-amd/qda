@@ -205,7 +205,7 @@ def test_selfgen_sampling_setting_wins_field_by_field(tmp_path, cache):
 
 
 def test_sampling_params_keep_vllms_default_except_where_asked(monkeypatch):
-    """LiveCodeBench asks for skip_special_tokens=False; every other caller keeps vLLM's default."""
+    """Callers can preserve thinking boundaries without changing the helper's default."""
     import sys
     import types
 
@@ -224,6 +224,42 @@ def test_sampling_params_keep_vllms_default_except_where_asked(monkeypatch):
 
     assert calls[0] == {"temperature": 0.6, "max_tokens": 64, "seed": 7, "skip_special_tokens": True}
     assert calls[1] == {"temperature": 0.6, "max_tokens": 64, "seed": 8, "skip_special_tokens": False}
+
+
+@pytest.mark.parametrize("thinking", [False, True])
+def test_selfgen_keeps_thinking_text_and_forwards_mode(tmp_path, cache, monkeypatch, thinking):
+    import sys
+    import types
+
+    from qda_quant.calib import selfgen as S
+    from qda_quant.output import vllm_env
+
+    answer = "check the calculation\n</think>\n\n4" if thinking else "4"
+    called = []
+
+    class LLM:
+        def __init__(self, **kwargs):
+            pass
+
+        def chat(self, messages, params, **kwargs):
+            called.append((messages, params, kwargs))
+            return [types.SimpleNamespace(outputs=[types.SimpleNamespace(text=answer)]) for _ in params]
+
+    fake = types.ModuleType("vllm")
+    fake.LLM = LLM
+    fake.SamplingParams = types.SimpleNamespace
+    monkeypatch.setitem(sys.modules, "vllm", fake)
+    monkeypatch.setattr(S, "engine_settings", lambda: {})
+    monkeypatch.setattr(vllm_env, "engine_start", lambda env, start: (start(), None))
+    model = model_dir(tmp_path)
+    prompts = jsonl(tmp_path / "p.jsonl", [{"prompt": "2 + 2?"}])
+    ctk = {"enable_thinking": thinking}
+    tok = FakeTok()
+    out = selfgen(model, prompts, generate=S.vllm_generate, tokenizer=tok, chat_template_kwargs=ctk)
+    prefix = tok.apply_chat_template([{"role": "user", "content": "2 + 2?"}], add_generation_prompt=True)
+    assert read_rows(out) == [{"text": prefix + answer}]
+    assert called[0][2]["chat_template_kwargs"] == ctk
+    assert json.loads(meta_path(out).read_text())["settings"]["chat_template_kwargs"] == ctk
 
 
 @pytest.fixture

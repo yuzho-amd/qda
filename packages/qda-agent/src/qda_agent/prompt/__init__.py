@@ -137,6 +137,7 @@ def task_statement(
     budget_basis: str = "file",
     engine_floor: float | None = None,
     full_card_moe: bool = False,
+    quant_backend: str = "qda",
 ) -> str:
     """Render TASK.md.
 
@@ -194,7 +195,12 @@ def task_statement(
     Returns:
         The statement text.
     """
-    text = template.read_text() if template else resources.files(__package__).joinpath("task.md").read_text()
+    quark = quant_backend == "quark"
+    text = (
+        template.read_text()
+        if template
+        else resources.files(__package__).joinpath("task_quark.md" if quark else "task.md").read_text()
+    )
     if eval_max_tokens is None and "${eval_max_tokens}" in text:
         raise ValueError(
             "the task statement states the evaluation's generation cap: set judge.eval_max_tokens (the final "
@@ -250,17 +256,27 @@ def task_statement(
             else (
                 "The numerator counts stored weight bits, scales and zero points of the candidate's decoder "
                 "Linears,\nincluding Linears kept in bf16 at their stored width. The denominator is fixed: "
-                "the number of weights\nin the original model's decoder Linears that llm-compressor's "
-                "uniform default quantizes."
+                + (
+                    "the original decoder Linear weights, excluding routers, embeddings, vision and MTP."
+                    if quark
+                    else "the number of weights\nin the original model's decoder Linears that llm-compressor's "
+                    "uniform default quantizes."
+                )
             )
         ),
         engine_facts=(
-            "Engine facts: the checkpoint uses the GGUF types in the menu and runs in stock llama.cpp."
-            if gguf
+            "Engine facts: native Quark reorder INT4 on ROCm vLLM 0.27.1 with the qda-quark plugin; "
+            "dense supports symmetric/asymmetric INT4, routed experts symmetric only. Fused projections "
+            "and each expert bank share a format; TP partitions align with groups. Unsupported shapes fail planning."
+            if quark
             else (
-                "Engine facts: fused q/k/v share a format; fused gate/up share a format; a routed expert "
-                f"bank shares\na format; {_layer_acts_fact(format_menu)}. Small-batch generation speed is "
-                f"roughly\nproportional to bits per weight. {_unservable_sentence()}"
+                "Engine facts: the checkpoint uses the GGUF types in the menu and runs in stock llama.cpp."
+                if gguf
+                else (
+                    "Engine facts: fused q/k/v share a format; fused gate/up share a format; a routed expert "
+                    f"bank shares\na format; {_layer_acts_fact(format_menu)}. Small-batch generation speed is "
+                    f"roughly\nproportional to bits per weight. {_unservable_sentence()}"
+                )
             )
         ),
         engine_floor_line=(
@@ -269,12 +285,41 @@ def task_statement(
             if gguf and engine_floor is not None
             else ""
         ),
-        serving_engine="stock llama.cpp" if gguf else "stock vLLM",
+        serving_engine="ROCm vLLM with the native Quark W4A16 plugin"
+        if quark
+        else "stock llama.cpp"
+        if gguf
+        else "stock vLLM",
         gguf_build_line=_gguf_build_line(format_menu) if gguf else "",
         head_line=_head_line(head, gguf=gguf, lease=head_lease),
-        group_line="" if gguf else _group_line(format_menu),
+        group_line=(
+            ""
+            if gguf
+            # no budget on a Quark row: one bit width, so the per-module bit-width clause does not apply
+            else _group_line(format_menu).replace("; bit width is what may differ per module.", ".")
+            if quark and budget_bpw is None
+            else _group_line(format_menu)
+        ),
+        bit_width_line=(
+            "No mixed precision: no bits-per-weight budget is set, so every decoder Linear the default recipe "
+            "quantizes\nmust be stored in the menu's format; only the Linears a build keeps 16-bit by default (GDN "
+            "in_proj_a/b,\nthe shared expert, scalar gates, routers, head) stay 16-bit."
+            if quark and budget_bpw is None
+            else "Bit width may differ per module within this menu and the budget."
+        ),
         module_formats_line=(
-            "" if gguf else _module_formats_line(fmt, format_menu, qda_verbs, bpw="bpw" in have)
+            (
+                "\nA `formats: {...: bf16}` entry or an `ignore` other than the default is refused by `qda plan` and the "
+                "judge."
+                if budget_bpw is None
+                else "\nA module is kept bf16 with `formats: {GLOB: bf16}` (or `ignore`). `qda plan` prices a recipe as "
+                "the judge\nprices its checkpoint and refuses a unit vLLM serves as one tensor (q/k/v, GDN "
+                "in_proj_qkv/z, gate/up, one\nlayer's expert bank) whose members differ."
+            )
+            if quark
+            else ""
+            if gguf
+            else _module_formats_line(fmt, format_menu, qda_verbs, bpw="bpw" in have)
         ),
         format_menu=", ".join(f"`{fmt}`" for fmt in format_menu) or "no quantized formats",
         max_kl=max_kl,
@@ -296,7 +341,11 @@ def task_statement(
         full_card_moe_section=_full_card_moe_section(full_card_moe, have, qda_verbs),
         commands_line=_commands_line(commands),
         receipt_policy="enabled" if require_build_receipt else "disabled",
-        receipt_facts=_receipt_facts(have, qda_verbs, require_build_receipt),
+        receipt_facts=(
+            _quark_receipt_facts(require_build_receipt)
+            if quark
+            else _receipt_facts(have, qda_verbs, require_build_receipt)
+        ),
         final_rules=final_rules,
         handin_rule=handin_rule,
         best_metric=best_words(metric),  # a template from before the rules were plugins
@@ -380,6 +429,18 @@ def _full_card_moe_section(enabled: bool, have: set[str], qda_verbs: set[str]) -
         parts.append(step + " before submitting the next build.")
     parts.append("The host refuses overlapping candidates.\n")
     return "\n" + " ".join(parts) + "\n"
+
+
+def _quark_receipt_facts(enabled: bool) -> str:
+    """The build-receipt paragraph of a Quark search: only `qda build` (AMD Quark) outputs can win."""
+    if not enabled:
+        return ""
+    return (
+        "\nWith it enabled, `qda build` runs the judge's own copies of qda-quark and AMD Quark; a recipe cannot add"
+        "\ncode, only Quark methods and their config fields. The outputs of `qsched` jobs (including any weights"
+        "\nyou change yourself) match no build's record, and a build whose `model` is one of your checkpoints has a"
+        "\nnon-original source: they are scored but cannot win."
+    )
 
 
 def _receipt_facts(have: set[str], qda_verbs: set[str], enabled: bool) -> str:

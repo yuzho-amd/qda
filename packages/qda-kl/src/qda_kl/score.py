@@ -166,7 +166,7 @@ class Scorer:
         self.llm = open_engine(
             checkpoint,
             tp=tp,
-            max_model_len=window(checkpoint, longest + 16),  # a 4k model's answers can fill its window
+            max_model_len=engine_window(checkpoint, longest + 16, self.ref.manifest.build),
             settings=s.model_copy(update={"args": engine_args}),
             gpu_memory_utilization=gpu_memory_utilization,
         )
@@ -241,6 +241,20 @@ class Scorer:
             seconds={"load": round(self.load_s, 1), "score": round(wall, 1)},
             versions=versions(),
         )
+
+
+def engine_window(checkpoint: str, tokens: int, build: dict) -> int:
+    """The scorer's engine window: the reference's own window when it recorded one, else room for ``tokens``.
+
+    On ROCm vLLM a hybrid (Gated DeltaNet) model's logits depend on the engine's ``max_model_len`` (the bf16
+    original scored against its own reference reads KL 9e-4 at another window and exactly 0 at the same one), so
+    a reference that records its window is scored at it. The window is capped by the checkpoint's context and never
+    below ``tokens``; a 4k model's answers can fill its window.
+    """
+    recorded = build.get("max_model_len")
+    if isinstance(recorded, int) and recorded >= tokens:
+        return window(checkpoint, recorded)
+    return window(checkpoint, tokens)
 
 
 def score(checkpoint: str, ref_dir: str | Path, *, check: bool = True, group: int = 1, **kw) -> Score:

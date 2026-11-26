@@ -399,3 +399,19 @@ def test_the_instruction_tells_a_session_picked_up_mid_run_to_recover_first():
     assert "first read notes/ and run `kl list`" in prompt.goal("w4a16", deadline)
     without = prompt.goal("w4a16", deadline, ("qda", "qsched"))
     assert "first read notes/" in without and "`kl list`" not in without
+
+
+def test_a_quark_run_without_a_budget_states_no_mixed_precision():
+    """No bpw budget (prepare --no-mixed-precision): the judge's floor refuses bf16 exceptions, and TASK.md says so
+    instead of inviting them; with a budget the statement is unchanged."""
+    off = _statement(quant_backend="quark", budget_bpw=None, format_menu=["w4a16"])
+    assert "No mixed precision" in off and "refused by `qda plan` and the judge" in off
+    assert "No bits-per-weight budget is configured." in off
+    assert "Bit width may differ" not in off and "is kept bf16 with `formats" not in off
+    assert "bit width is what may differ" not in off and "module.A " not in off
+    on = _statement(quant_backend="quark", budget_bpw=4.4, format_menu=["bf16", "w4a16"])
+    assert (
+        "Bit width may differ per module" in on
+        and "is kept bf16 with `formats" in on
+        and "No mixed precision" not in on
+    )

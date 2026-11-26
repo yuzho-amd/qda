@@ -243,6 +243,40 @@ def _smi_cards() -> tuple[list[tuple[str, str, str, str]], dict[str, str], list[
     return cards, faults, unread, None
 
 
+def _rocm() -> bool:
+    """An AMD ROCm machine: the kernel driver's `/dev/kfd` and no `nvidia-smi` (HIP takes the CUDA names)."""
+    return os.path.exists("/dev/kfd") and shutil.which("nvidia-smi") is None
+
+
+def _check_rocm_gpu() -> Check:
+    """The cards a build gets on ROCm, from ``rocm-smi --showbus``, narrowed by ``HIP_VISIBLE_DEVICES`` /
+    ``CUDA_VISIBLE_DEVICES`` (HIP reads both; ordinals)."""
+    try:
+        run = subprocess.run(["rocm-smi", "--showbus"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return Check("GPU", False, f"rocm-smi: {type(e).__name__}", "install ROCm's rocm-smi")
+    buses = re.findall(r"GPU\[(\d+)\]\s*:\s*PCI Bus:\s*(\S+)", run.stdout)
+    if not buses:
+        return Check("GPU", False, "rocm-smi lists no GPU", "give this machine (or container) its /dev/dri nodes")
+    names = [b for _, b in buses]
+    for env in ("HIP_VISIBLE_DEVICES", VISIBLE_ENV):
+        visible = os.environ.get(env)
+        if visible is None:
+            continue
+        try:
+            chosen = [int(c) for c in visible.split(",") if c.strip()]
+            if any(not 0 <= c < len(buses) for c in chosen):
+                raise ValueError
+        except ValueError:
+            return Check("GPU", False, f"{env}={visible!r}: not ordinals of the {len(buses)} card(s)",
+                         f"set {env} to card ordinals 0..{len(buses) - 1}, or unset it")
+        if not chosen:
+            return Check("GPU", False, f"{env}={visible!r} names no card", f"name the cards in {env}, or unset it")
+        # HIP numbers the cards in its own order, not rocm-smi's: name the count, not the buses
+        return Check("GPU", True, f"{len(chosen)} of {len(buses)} ROCm card(s) ({env}={visible})")
+    return Check("GPU", True, f"{len(names)} ROCm card(s): {', '.join(names)}")
+
+
 def check_gpu() -> Check:
     """The cards a build gets and their driver, from ``nvidia-smi``, narrowed by ``CUDA_VISIBLE_DEVICES``.
 
@@ -251,6 +285,8 @@ def check_gpu() -> Check:
     list, so a user on a shared node can see which card a build will use. A card's health is the ``card health``
     guard's (`card_health_problem`), which the build refuses on; this line does not judge it.
     """
+    if _rocm():
+        return _check_rocm_gpu()
     cards, _faults, unread, error = _smi_cards()
     if error is not None:
         return Check("GPU", False, f"nvidia-smi: {error}", "install the NVIDIA driver")
@@ -559,6 +595,8 @@ def check_triton_build(
     deadline = time.monotonic() + budget if deadline is None else deadline
     scale = budget / _BUDGET_S
     cc = _cc()
+    if _rocm():  # ROCm's Triton builds its HIP launcher against /opt/rocm, not a CUDA driver
+        return Check("C compiler", True, f"{cc}: no Triton CUDA driver to build on ROCm", skipped=True)
     if cc is None:
         missing = "not found: Triton's first use builds its CUDA driver with it"
         return Check("C compiler", False, missing, "install gcc")

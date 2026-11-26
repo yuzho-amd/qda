@@ -8,6 +8,8 @@ names its cards by UUID too, and `strict` binds their nodes. Any module may impo
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from .bwrap import (
     NV_CONTROL,
     NV_PROC,
@@ -26,7 +28,19 @@ from .bwrap import (
     visible_cards,
 )
 
+#: The ROCm kernel driver's node: present on an AMD host (or a container given its GPUs).
+KFD = Path("/dev/kfd")
+
+
+def rocm() -> bool:
+    """An AMD ROCm host: cards are named by ordinal (HIP honours `CUDA_VISIBLE_DEVICES` and `HIP_VISIBLE_DEVICES`
+    ordinals, not NVIDIA UUIDs), and no NVIDIA `/proc` table exists."""
+    return KFD.exists() and not Path(NV_PROC).exists()
+
+
 __all__ = [
+    "KFD",
+    "rocm",
     "NV_CONTROL",
     "NV_PROC",
     "Card",

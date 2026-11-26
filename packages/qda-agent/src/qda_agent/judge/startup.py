@@ -1034,6 +1034,67 @@ def tiny_model(directory: Path) -> Path:
     return directory
 
 
+#: The tokenizer and template files a tiny Quark smoke model takes from the run's original, so the build's own
+#: tokenizer load and auxiliary-file copy run as they do on the real model.
+_QUARK_AUX = ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "vocab.json", "merges.txt")
+
+
+def tiny_quark_model(directory: Path, original: Path) -> Path:
+    """A random tiny copy of the run's original (Qwen3.5 dense or Qwen3.5-MoE, the architectures qda-quark plans)
+    in `directory`: the original's config with four 256-wide layers (three GDN, one full attention), four
+    experts and a one-block vision tower, and the original's tokenizer files. A few seconds on the CPU.
+
+    Raises:
+        ValueError: The original is not a local Qwen3.5/Qwen3.5-MoE checkpoint.
+    """
+    import shutil
+
+    import torch
+    from transformers import AutoConfig, AutoModelForImageTextToText
+
+    if not (original / "config.json").is_file():
+        raise ValueError(
+            f"the Quark build smoke shrinks the run's original, and {original} has no config.json"
+        )
+    cfg = AutoConfig.from_pretrained(original)
+    text = getattr(cfg, "text_config", None)
+    if getattr(text, "model_type", None) not in ("qwen3_5_text", "qwen3_5_moe_text"):
+        raise ValueError(f"the Quark build smoke needs a Qwen3.5/Qwen3.5-MoE original, not {cfg.model_type}")
+    small = {
+        "hidden_size": 256,
+        "intermediate_size": 512,
+        "num_hidden_layers": 4,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "head_dim": 64,
+        "linear_num_value_heads": 4,
+        "linear_num_key_heads": 4,
+        "linear_key_head_dim": 64,
+        "linear_value_head_dim": 64,
+        "layer_types": ["linear_attention"] * 3 + ["full_attention"],
+        "num_experts": 4,
+        "num_experts_per_tok": 2,
+        "moe_intermediate_size": 512,
+        "shared_expert_intermediate_size": 512,
+        "mtp_num_hidden_layers": 0,
+    }
+    for key, value in small.items():
+        if hasattr(text, key):
+            setattr(text, key, value)
+    text.partial_rotary_factor = 1.0
+    if isinstance(getattr(text, "rope_parameters", None), dict):
+        text.rope_parameters["partial_rotary_factor"] = 1.0
+    vision = cfg.vision_config
+    vision.depth, vision.hidden_size, vision.num_heads = 1, 32, 4
+    vision.intermediate_size, vision.out_hidden_size = 64, 256
+    torch.manual_seed(0)
+    AutoModelForImageTextToText.from_config(cfg, dtype=torch.bfloat16).save_pretrained(directory)
+    for name in _QUARK_AUX:
+        if (original / name).is_file():
+            shutil.copyfile(original / name, directory / name)
+    return directory
+
+
 def format_for(host: JudgeHost) -> str | None:
     """The run's format for the smoke: its menu's last non-bf16 entry, or None when it has none.
 
@@ -1446,21 +1507,31 @@ def _smoke_build(host: JudgeHost, scratch: Path, fmt: str, interpreter: str, pat
 
     root = scratch / "root"
     root.mkdir()
-    model = tiny_model(scratch / "model")
-    calib = scratch / "calib.jsonl"
-    calib.write_text(json.dumps({"text": " ".join(f"w{i}" for i in range(16))}) + "\n")
+    quark = build_receipt.backend(host) == "quark"
     config = scratch / "build.yaml"
-    config.write_text(
-        yaml.safe_dump(
-            {
-                "model": str(model),
-                "format": fmt,
-                "devices": ["cpu"],
-                "steps": [{"rtn": {}}],
-                "calib": {"file": {"path": str(calib), "samples": 1, "seqlen": 16}},
-            }
+    cards: list[int] = []
+    if quark:
+        # qda-quark plans Qwen3.5/Qwen3.5-MoE only and Quark builds on a card: a tiny copy of the run's own original,
+        # Quark RTN (no calibration), on the run's first card (nothing else runs before the start ends).
+        original = Path(str(host.cfg.anchor or host.cfg.model))
+        model = tiny_quark_model(scratch / "model", original)
+        config.write_text(yaml.safe_dump({"model": str(model), "format": fmt, "steps": []}))
+        cards = list(host.sched.cfg.cards[:1]) if host.sched.cfg.gpus else []
+    else:
+        model = tiny_model(scratch / "model")
+        calib = scratch / "calib.jsonl"
+        calib.write_text(json.dumps({"text": " ".join(f"w{i}" for i in range(16))}) + "\n")
+        config.write_text(
+            yaml.safe_dump(
+                {
+                    "model": str(model),
+                    "format": fmt,
+                    "devices": ["cpu"],
+                    "steps": [{"rtn": {}}],
+                    "calib": {"file": {"path": str(calib), "samples": 1, "seqlen": 16}},
+                }
+            )
         )
-    )
     private = scratch / "private"
     private.mkdir()
     spec = {
@@ -1475,6 +1546,7 @@ def _smoke_build(host: JudgeHost, scratch: Path, fmt: str, interpreter: str, pat
         "overrides": [],
         "interpreter": interpreter,
         "paths": paths,
+        **({"backend": "quark", "quark_flags": build_receipt.quark_flags(host)} if quark else {}),
     }
     argv = build_receipt.launch(
         host.sched,
@@ -1483,8 +1555,8 @@ def _smoke_build(host: JudgeHost, scratch: Path, fmt: str, interpreter: str, pat
         job_id="build-smoke",
         home=root,
         env={**host.cfg.qda_env, **({"PATH": host.qda_path} if host.qda_path else {})},
-        cards=[],
-        gpus=False,
+        cards=cards,
+        gpus=bool(cards),
         readable=[model, *host.sched.cfg.readable],
     )
     try:

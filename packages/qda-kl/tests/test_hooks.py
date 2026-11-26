@@ -127,11 +127,11 @@ def engine_logp(model, tokens, start):
     return out
 
 
-def own_blocks_logp(model, tokens, start):
-    """The blocking the hook used before this fix: CHUNK rows from the first scored row."""
+def own_blocks_logp(model, tokens, start, chunk=3):
+    """The blocking the hook used before these fixes: `chunk` rows from the first scored row."""
     h, out = hidden(tokens), {}
-    for s in range(start - 1, len(tokens) - 1, vllm_hooks.CHUNK):
-        e = min(len(tokens) - 1, s + vllm_hooks.CHUNK)
+    for s in range(start - 1, len(tokens) - 1, chunk):
+        e = min(len(tokens) - 1, s + chunk)
         lp = model.compute_logits(h[s:e]).float().log_softmax(-1)
         for p in range(s, e):
             out[p] = lp[p - s, tokens[p + 1]]
@@ -141,13 +141,39 @@ def own_blocks_logp(model, tokens, start):
 def test_the_hook_recomputes_the_engine_row_blocks(monkeypatch):
     """A 3-bit-like lm-head rounds by row-block shape: only the engine's own blocks reproduce its log-probs."""
     monkeypatch.setattr(vllm_hooks, "engine_chunk", lambda: 4)
-    monkeypatch.setattr(vllm_hooks, "CHUNK", 3)
     model = BlockShaped(0)
     tokens, start = list(range(3, 28)), 6
     w = worker(FakeV2(model), monkeypatch)
     w.qda_kl_install()
     got = run(w, "ref", seqs={"a#0": (tokens, start)})["a#0"]["tgt"]
     engine, own = engine_logp(model, tokens, start), own_blocks_logp(model, tokens, start)
+    moved = max(abs(own[p] - engine[p]) for p in engine)
+    assert moved > 1e-3, f"the fixture must show the old blocking moving log-probs (moved {moved:.3g})"
+    for p, value in engine.items():
+        assert abs(float(got[p - (start - 1)]) - value) <= 1e-6
+
+
+def engine_v1_logp(model, tokens, start, step):
+    """vLLM's V1 prompt log-probs (`_get_prompt_logprobs_dict`): each step, the request's rows at once."""
+    h, out = hidden(tokens), {}
+    for c in range(0, len(tokens), step):
+        n = min(step, len(tokens) - c, len(tokens) - 1 - c)  # num_logits: the last chunk stops at the last target
+        if n <= 0:
+            continue
+        lp = model.compute_logits(h[c : c + n]).float().log_softmax(-1)
+        for p in range(max(c, start - 1), c + n):
+            out[p] = lp[p - c, tokens[p + 1]]
+    return out
+
+
+def test_the_v1_hook_reads_the_engines_own_slice(monkeypatch):
+    """On V1 (vLLM 0.27.1 on ROCm) the hook asks the lm-head for the engine's slice, so the shapes agree."""
+    model = BlockShaped(0)
+    tokens, start, step = list(range(3, 28)), 6, 7
+    w = worker(FakeV1(model), monkeypatch)
+    assert w.qda_kl_install() == "v1"
+    got = run(w, "ref", seqs={"a#0": (tokens, start)})["a#0"]["tgt"]
+    engine, own = engine_v1_logp(model, tokens, start, step), own_blocks_logp(model, tokens, start)
     moved = max(abs(own[p] - engine[p]) for p in engine)
     assert moved > 1e-3, f"the fixture must show the old blocking moving log-probs (moved {moved:.3g})"
     for p, value in engine.items():
@@ -175,7 +201,6 @@ def run(w, mode, k=8, ref_path=None, seqs=None):
 
 @pytest.mark.parametrize("fake", [FakeV2, FakeV1])
 def test_hook_equals_full_logits(fake, monkeypatch, tmp_path):
-    monkeypatch.setattr(vllm_hooks, "CHUNK", 4)  # several hook chunks per step
     anchor, cand = Model(0), Model(1)
     w = worker(fake(anchor), monkeypatch)
     assert w.qda_kl_install() == ("v2" if fake is FakeV2 else "v1")

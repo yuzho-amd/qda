@@ -23,6 +23,20 @@ def no_api_probe(request, monkeypatch):
         monkeypatch.setattr("qda_agent.api_route.api_route_problem", lambda host, port, *, direct: None)
 
 
+@pytest.fixture(autouse=True)
+def nvidia_host(request, monkeypatch):
+    """The card tests fake an NVIDIA host (UUIDs, `/proc/driver/nvidia`); on a ROCm machine (`/dev/kfd`) the ROCm
+    naming (ordinals, `HIP_VISIBLE_DEVICES`) would answer instead. A test asks for `rocm_host` to get it."""
+    if "rocm_host" not in request.fixturenames:
+        monkeypatch.setattr("qda_agent.isolation.devices.rocm", lambda: False)
+
+
+@pytest.fixture
+def rocm_host(monkeypatch):
+    """A ROCm host: `devices.rocm()` holds."""
+    monkeypatch.setattr("qda_agent.isolation.devices.rocm", lambda: True)
+
+
 @pytest.fixture
 def real_api_route():
     """Opt out of `no_api_probe`: the test runs the real `api_route.api_route_problem`."""

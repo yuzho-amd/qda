@@ -1423,3 +1423,70 @@ def test_a_handin_of_the_original_is_refused_even_when_no_baseline_holds_it(tmp_
     rep = r.call("handin", "out/copy")
     assert rep.exit == 0 and "a baseline checkpoint as-is" in rep.stdout  # admitted, then refused
     assert [e.valid for e in r.host.entries if e.id == "h1"] == [False]
+
+
+def test_a_fused_expert_bank_split_into_quantized_experts_passes_the_floor(tmp_path):
+    """An original that stores each MoE layer's experts as one fused bank (`experts.gate_up_proj`,
+    `experts.down_proj`) is quantized by a build that writes one Linear per expert (AMD Quark's export): the
+    floor counts the bank as quantized when every per-expert module is, and as bf16 when one of them is not."""
+    from qda_agent.judge.checks.formats import Stored, floor_problem
+
+    anchor = tmp_path / "anchor"
+    anchor.mkdir()
+    (anchor / "config.json").write_text(json.dumps(CONFIG))
+    write_safetensors(
+        anchor / "model.safetensors",
+        {
+            "model.layers.0.self_attn.q_proj.weight": ("BF16", [64, 64], None),
+            "model.layers.0.mlp.experts.gate_up_proj": ("BF16", [2, 128, 64], None),
+            "model.layers.0.mlp.experts.down_proj": ("BF16", [2, 64, 64], None),
+        },
+    )
+    w4 = Stored(weight_bits=4, group_size=128, symmetric=True, weight_type="int", strategy="group", act=None)
+    bf16 = Stored(weight_bits=None, group_size=None, symmetric=None, weight_type=None, strategy=None, act=None)
+    formats = {"model.layers.0.self_attn.q_proj": w4}
+    for e in range(2):
+        for p in ("gate_proj", "up_proj", "down_proj"):
+            formats[f"model.layers.0.mlp.experts.{e}.{p}"] = w4
+    assert floor_problem(formats, _MENU, anchor) is None
+    formats["model.layers.0.mlp.experts.1.down_proj"] = bf16
+    why = floor_problem(formats, _MENU, anchor)
+    assert why is not None and "8192 of" in why  # the whole down_proj bank (2 x 64 x 64) stays bf16
+
+
+def _packed(prefix: str, zero_points: bool) -> dict:
+    t = {
+        f"{prefix}.weight_packed": ("I32", (8, 16), None),
+        f"{prefix}.weight_scale": ("BF16", (8, 1), None),
+        f"{prefix}.weight_shape": ("I32", (2,), b"\x08\x00\x00\x00\x80\x00\x00\x00"),
+    }
+    if zero_points:
+        t[f"{prefix}.weight_zero_point"] = ("I32", (1, 1), None)
+    return t
+
+
+def test_a_float_embedding_under_the_linear_fallback_does_not_mix_symmetries(tmp_path):
+    """AMD Quark's MoE export: symmetric experts under the "Linear" fallback group, asymmetric dense modules named
+    by a second group, the embedding stored bf16. The embedding stores no packed codes, so it is served float
+    and takes no part in the dense symmetry rule (it used to be read as a symmetric dense module)."""
+    w4 = {"num_bits": 4, "group_size": 128, "strategy": "group", "type": "int"}
+    qcfg = {
+        "quant_method": "compressed-tensors",
+        "config_groups": {
+            "group_0": {"targets": ["Linear"], "weights": {**w4, "symmetric": True}},
+            "group_1": {"targets": ["model.layers.0.self_attn.q_proj"], "weights": {**w4, "symmetric": False}},
+        },
+    }
+    d = tmp_path / "ckpt"
+    d.mkdir()
+    (d / "config.json").write_text(json.dumps({**CONFIG, "quantization_config": qcfg}))
+    write_safetensors(
+        d / "model.safetensors",
+        {
+            "model.embed_tokens.weight": ("BF16", (16, 8), None),
+            **_packed("model.layers.0.self_attn.q_proj", zero_points=True),
+            **_packed("model.layers.0.mlp.experts.0.down_proj", zero_points=False),
+        },
+    )
+    why = format_problem(d, _MENU)
+    assert why is None or "mix symmetries" not in why, why

@@ -39,7 +39,14 @@ T = TypeVar("T")
 #: vLLM's share of each card when no flag or setting names one, a fraction of the card's *total* memory, and the
 #: tensor-parallel size likewise: defined once here, beside the engine's start environment, and read by every
 #: command and function of qda, qda-kl and qda-agent that starts vLLM.
-DEFAULT_GPU_MEMORY_UTILIZATION = 0.85
+#: On ROCm (`/dev/kfd`) it is 0.70: vLLM 0.27.1 there runs the V1 model runner, whose prompt log-probs (the
+#: reference's and the scorer's teacher forcing) take a full-vocabulary fp32 log-softmax of the whole step outside
+#: its memory profile -- 16384 rows x 248k vocabulary (Qwen3.5/3.6) is 15 GiB a copy -- so 0.85 of a 252 GiB card
+#: runs out of memory (or faults) at the first long answer. ``QDA_GPU_MEMORY_UTILIZATION`` overrides it, e.g. on a
+#: host whose cards other jobs share (vLLM refuses to start when the card's free memory is below its share).
+DEFAULT_GPU_MEMORY_UTILIZATION = float(
+    os.environ.get("QDA_GPU_MEMORY_UTILIZATION", "0.70" if os.path.exists("/dev/kfd") else "0.85")
+)
 DEFAULT_TP = 1
 
 #: Where an engine keeps its on-disk caches (compiled graphs, Triton kernels, the FlashInfer workspace), and the

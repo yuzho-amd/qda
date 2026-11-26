@@ -5,8 +5,8 @@ first scored token index. Prefix caching is skipped so every position is recompu
 The extension wraps the V2 runner's ``compute_prompt_logprobs`` or V1 runner's
 ``_get_prompt_logprobs_dict``, locates each tagged request's hidden-state rows and calls the served model's
 ``compute_logits`` on the engine's own prompt-logprob blocks when the runner exposes them -- :func:`engine_chunk`
-rows counted from row 0 of the step's batch buffer, the last block cut at the step's row count -- and otherwise in
-chunks of :data:`CHUNK` rows from the first scored row. The same rows at the same shape matter because a quantized
+rows counted from row 0 of the step's batch buffer, the last block cut at the step's row count -- and otherwise
+(V1) on the engine's own call, the request's rows of the step at once. The same rows at the same shape matter because a quantized
 lm-head's fp32 accumulation order follows the block shape, so a different blocking moves rare log-probabilities by
 more than the client's misalignment tolerance. It reduces the logits on the card:
 
@@ -29,7 +29,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from qda_kl.topk import CHUNK, TopK, anchor_topk, kl_topk
+from qda_kl.topk import TopK, anchor_topk, kl_topk
 
 
 def engine_chunk() -> int:
@@ -247,13 +247,16 @@ class KLWorker:
             first, last = lo + a - pos0, lo + b - pos0  # this sequence's scored rows in the step buffer
             block = engine_chunk()
             spans = [(o, min(o + block, n_rows)) for o in range(first - first % block, last, block)]
-        else:  # v1 has no step buffer: keep the reduction chunks from the first scored row
-            spans = [(lo + s - pos0, lo + min(s + CHUNK, b) - pos0) for s in range(a, b, CHUNK)]
+        else:  # v1: the engine's own call, this request's rows of the step at once (`_get_prompt_logprobs_dict`
+            # takes `hidden[offset : offset + num_logits]`), so the lm-head meets the same shape; another split
+            # accumulates otherwise on ROCm's GEMMs (2e-3 apart on a long answer, over `VALIDATE_TOL`)
+            end = min(pos0 + hi - lo, n_tok - 1)  # the engine's num_logits rows end here
+            spans = [(lo, lo + end - pos0)] if a < b else []
         for start, end in spans:
             logits = compute_logits(hidden[start:end])
             if logits is None or not read:  # the gather is collective; only the reader reduces it
                 continue
-            lp = logits.float().log_softmax(-1)
+            lp = logits.log_softmax(-1, dtype=torch.float32)  # the engine's own (`Sampler.compute_logprobs`)
             s, e = max(a, pos0 + start - lo), min(b, pos0 + end - lo)  # the scored positions in this block
             if e <= s:  # a block that holds no scored row of this sequence
                 del logits, lp
@@ -300,7 +303,8 @@ def _kernel_name(module: Any) -> tuple[str, str] | None:
     # unquantized layers, and attention's KV-cache scales (CompressedTensorsKVCacheMethod, ...): not a GEMM kernel
     if qm is None or type(qm).__name__.startswith("Unquantized") or "KVCache" in type(qm).__name__:
         return None
-    if hasattr(module, "w13_weight") or "MoE" in type(module).__name__:
+    # vLLM 0.27.1 names the MoE layer `RoutedExperts` (0.33: `FusedMoE`); `w13_weight` is set once loaded
+    if hasattr(module, "w13_weight") or "MoE" in type(module).__name__ or "Experts" in type(module).__name__:
         mk = getattr(qm, "moe_kernel", None)
         experts = getattr(mk, "fused_experts", None) or getattr(qm, "fused_experts", None)
         return "moe", type(experts or qm).__name__

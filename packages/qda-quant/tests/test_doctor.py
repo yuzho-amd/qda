@@ -26,6 +26,34 @@ REAL_DRIVER_PROBLEM = checks.cuda_driver_problem
 
 
 @pytest.fixture(autouse=True)
+def _nvidia_host(monkeypatch):
+    """The checks below fake an NVIDIA host; on a ROCm machine (`/dev/kfd`) the ROCm branch would answer instead."""
+    monkeypatch.setattr(checks, "_rocm", lambda: False)
+
+
+def test_a_rocm_host_lists_its_cards_from_rocm_smi_and_honours_hip_visible_devices(monkeypatch):
+    monkeypatch.setattr(checks, "_rocm", lambda: True)
+    out = "GPU[0]\t\t: PCI Bus: 0000:86:00.0\nGPU[1]\t\t: PCI Bus: 0000:96:00.0\n"
+    monkeypatch.setattr(
+        checks.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a[0], 0, stdout=out, stderr="")
+    )
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    got = checks.check_gpu()
+    assert got.ok and got.detail == "2 ROCm card(s): 0000:86:00.0, 0000:96:00.0"
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "1")
+    assert checks.check_gpu().detail == "1 of 2 ROCm card(s) (HIP_VISIBLE_DEVICES=1)"
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "2")
+    assert not checks.check_gpu().ok
+
+
+def test_a_rocm_host_builds_no_triton_cuda_driver(monkeypatch):
+    monkeypatch.setattr(checks, "_rocm", lambda: True)
+    got = checks.check_compiler()
+    assert got.ok and got.skipped and "ROCm" in got.detail
+
+
+@pytest.fixture(autouse=True)
 def _no_driver_query(monkeypatch):
     """The GPU line's tests fake ``nvidia-smi`` through ``subprocess.run``; the CUDA driver query (a child
     process with this host's libcuda) is tested on its own below, so the rest see a driver that fits torch."""

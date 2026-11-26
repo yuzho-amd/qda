@@ -9,6 +9,7 @@ import pytest
 import torch
 import yaml
 from qda_kl.serve import (
+    INDUCTOR_PIN,
     ServeSettings,
     check_kernels,
     check_vllm,
@@ -29,7 +30,7 @@ SERVE = {
     "plugins": [],
     "kernels": {"dense": "MarlinLinearKernel", "moe": "MarlinExperts"},
 }
-PIN = {"compilation_config": {"inductor_compile_config": {"deterministic": True}}}
+PIN = {"compilation_config": {"inductor_compile_config": INDUCTOR_PIN}}
 
 
 def ckpt(tmp_path, serve=SERVE):
@@ -77,7 +78,7 @@ def test_the_reduction_pin_leaves_compilation_level_zero_alone():
 def test_the_reduction_pin_maps_a_compilation_level_to_vllms_dict_form():
     """vLLM reads an integer as ``CompilationMode(n)``; the pin goes under that mode, not over it."""
     assert deterministic_args({"compilation_config": 3}) == {
-        "compilation_config": {"mode": 3, "inductor_compile_config": {"deterministic": True}}
+        "compilation_config": {"mode": 3, "inductor_compile_config": INDUCTOR_PIN}
     }
 
 

@@ -16,6 +16,7 @@ import types
 from pathlib import Path
 
 import pytest
+from qda_kl.serve import INDUCTOR_PIN
 from qda_kl.eval import INSTALL_EVAL
 from qda_kl.eval.lm_eval import LmEvalSuite, answer_region
 from qda_kl.eval.tasks.utils import process_docs, strict_then_loose
@@ -332,7 +333,7 @@ def test_settings_and_mean_over_repeats(fake_lm_eval, tmp_path: Path) -> None:
         {
             "pretrained": ckpt,
             "tensor_parallel_size": 1,
-            "compilation_config": {"inductor_compile_config": {"deterministic": True}},
+            "compilation_config": {"inductor_compile_config": INDUCTOR_PIN},
             "batch_size": "auto",
             "seed": 17,
         }

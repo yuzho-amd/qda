@@ -269,13 +269,20 @@ def settings_for(
     return got.model_copy(update={"args": deterministic_args(got.args)})
 
 
+#: The Inductor settings `deterministic_args` puts under the caller's own. vLLM >= 0.27 turns on horizontal fusion
+#: with `benchmark_combo_kernel` unless either key is set; that timing is what deterministic mode bans (Inductor
+#: raises at compile time, seen on ROCm vLLM 0.27.1), so the fusion is kept and chosen without timing.
+INDUCTOR_PIN: dict[str, Any] = {"deterministic": True, "combo_kernels": True, "benchmark_combo_kernel": False}
+
+
 def deterministic_args(args: dict[str, Any]) -> dict[str, Any]:
     """Add the engine's deterministic-reduction pin under the caller's own compilation settings.
 
     A cold engine otherwise autotunes the fused-RMSNorm reduction's ``R0_BLOCK`` by timing; two candidates tie
     within a millisecond and the winner changes bf16 rounding, so the same weights self-score two different KLs.
     ``compilation_config.inductor_compile_config.deterministic`` reaches the compile process (an env
-    variable does not) and picks one config without timing. ``serve_args`` may set another value for the key.
+    variable does not) and picks one config without timing (:data:`INDUCTOR_PIN`). ``serve_args`` may set another
+    value for any of its keys; ``deterministic: False`` drops the whole pin.
 
     vLLM also takes an integer compilation level: ``0`` is no compilation at all, so it gets no pin, and any
     other level becomes vLLM's own dict form, ``{"mode": level}``, with the pin under it. A caller-built
@@ -292,7 +299,10 @@ def deterministic_args(args: dict[str, Any]) -> dict[str, Any]:
         compilation = dict(raw)
     else:
         return dict(args)
-    inductor = {"deterministic": True, **compilation.get("inductor_compile_config", {})}
+    own = compilation.get("inductor_compile_config", {})
+    if own.get("deterministic") is False:  # the caller turned the pin off: vLLM's own defaults, nothing added
+        return {**args, "compilation_config": compilation}
+    inductor = {**INDUCTOR_PIN, **own}
     return {**args, "compilation_config": {**compilation, "inductor_compile_config": inductor}}
 
 
@@ -369,7 +379,8 @@ def resolve_dtype(
 
 def check_vllm(s: ServeSettings, running: str, allow_mismatch: bool) -> str | None:
     """Return any vLLM version mismatch, raising unless the caller allows it."""
-    if s.vllm is None or s.vllm == running:
+    # a local build of the same release (`0.33.0+rocm100`) is that release: the recorded form has no local part
+    if s.vllm is None or s.vllm in (running, running.split("+")[0]):
         return None
     why = f"the checkpoint names vLLM {s.vllm}, this is vLLM {running}"
     if not allow_mismatch:

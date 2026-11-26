@@ -8,6 +8,7 @@ public names.
 from __future__ import annotations
 
 import re
+import fnmatch
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -104,6 +105,25 @@ def _quantization_config_problem(cfg: dict) -> str | None:
         return None
     if not isinstance(q, dict):
         return "quantization_config is not a layout (not an object)"
+    if q.get("quant_method") == "quark":
+        if not isinstance(q.get("export"), dict) or q["export"].get("pack_method") != "reorder":
+            return "Quark W4A16 needs export.pack_method=reorder"
+        if not isinstance(q.get("global_quant_config"), dict) or not isinstance(q.get("layer_quant_config", {}), dict):
+            return "Quark config needs global_quant_config and a layer_quant_config map"
+        if not isinstance(q.get("exclude", []), list) or not all(isinstance(x, str) for x in q.get("exclude", [])):
+            return "Quark exclude must be a list of globs"
+        for c in [q["global_quant_config"], *q.get("layer_quant_config", {}).values()]:
+            if not isinstance(c, dict):
+                return "Quark layer config must be an object"
+            w = c.get("weight")
+            if w is None:
+                continue
+            if (not isinstance(w, dict) or (w.get("dtype"), w.get("symmetric")) not in (("int4", True), ("uint4", False))
+                    or w.get("group_size") not in (32, 64, 128) or w.get("qscheme") != "per_group"
+                    or w.get("ch_axis") not in (1, -1) or w.get("is_dynamic")
+                    or any(c.get(k) for k in ("input_tensors", "output_tensors", "bias"))):
+                return "unsupported Quark scheme: this backend admits static per-group W4A16 only"
+        return None
     groups = q.get("config_groups")
     if groups is not None and not isinstance(groups, dict):
         return "quantization_config is not a layout (config_groups is not a name -> group map)"
@@ -162,6 +182,18 @@ def _declared(cfg: dict) -> list[tuple[list[str], Stored]]:
     fallback's group comes first, as qda's writer orders them.
     """
     q = cfg.get("quantization_config")
+    if isinstance(q, dict) and q.get("quant_method") == "quark":
+        def stored(layer):
+            w = layer.get("weight") or {}
+            if w.get("dtype") not in ("int4", "uint4"):
+                return BF16
+            a = layer.get("input_tensors")
+            return Stored(4, w.get("group_size"), w.get("symmetric"), "int", "group",
+                          None if not a else (None, str(a.get("dtype")), a.get("is_dynamic")))
+        rows = [(["re:" + fnmatch.translate(p)], BF16) for p in q.get("exclude", [])]
+        rows += [(["re:" + fnmatch.translate(p)], stored(c)) for p, c in q.get("layer_quant_config", {}).items()]
+        rows.append((["Linear"], stored(q.get("global_quant_config", {}))))
+        return rows
     groups = q.get("config_groups") if isinstance(q, dict) else None
     if not isinstance(groups, dict):
         return []
@@ -245,14 +277,71 @@ def _probe_names(module: str) -> list[str]:
 
 def _claimed_format(name: str, declared: list[tuple[list[str], Stored]]) -> Stored:
     """The format a module name resolves to: its first explicit target, else the "Linear" fallback; bf16 if none."""
+    index = _claim_index(declared)
+    best = index.literal.get(name)
+    for i, pattern in index.patterns:  # in declared order; a later group cannot beat an earlier literal claim
+        if best is not None and i >= best:
+            break
+        if pattern.match(name) is not None:
+            best = i
+            break
+    if best is not None:
+        return declared[best][1]
+    return BF16 if index.fallback is None else index.fallback
+
+
+#: `re:` targets that only spell one exact name: fnmatch.translate of a literal (``(?s:<escaped>)\Z``).
+_LITERAL_RE = re.compile(r"\(\?s:(.*)\)\\Z", re.S)
+
+
+@dataclass(frozen=True)
+class _ClaimIndex:
+    """`declared` prepared for `_claimed_format`: the same first-claim rule, without re-compiling each `re:`
+    target per module (a Quark MoE export names ~31k layers; `re`'s 512-entry cache made that ~4 h per check).
+
+    literal: an exact name (a plain target, or a `re:` target that matches one string only) -> its first group.
+    patterns: every other `re:` target, compiled once, with its group, in declared order (invalid ones dropped,
+    as `_claimed` treats them as no match).
+    """
+
+    literal: dict[str, int]
+    patterns: tuple[tuple[int, re.Pattern[str]], ...]
+    fallback: Stored | None
+
+
+_CLAIM_CACHE: dict[int, tuple[list, _ClaimIndex]] = {}
+
+
+def _claim_index(declared: list[tuple[list[str], Stored]]) -> _ClaimIndex:
+    hit = _CLAIM_CACHE.get(id(declared))
+    if hit is not None and hit[0] is declared:
+        return hit[1]
+    literal: dict[str, int] = {}
+    patterns: list[tuple[int, re.Pattern[str]]] = []
     fallback = None
-    for targets, fmt in declared:
+    for i, (targets, fmt) in enumerate(declared):
         for target in targets:
             if target == "Linear":
                 fallback = fmt if fallback is None else fallback
-            elif _claimed(target, name):
-                return fmt
-    return BF16 if fallback is None else fallback
+            elif not target.startswith("re:"):
+                literal.setdefault(target, i)
+            else:
+                body = target[3:]
+                m = _LITERAL_RE.fullmatch(body)
+                if m is not None and re.escape(text := re.sub(r"\\(.)", r"\1", m.group(1))) == m.group(1):
+                    literal.setdefault(text, i)
+                    continue
+                try:
+                    patterns.append((i, re.compile(body)))
+                except re.error:
+                    continue
+    # a literal claimed earlier by a pattern keeps the pattern's (earlier) group: `_claimed_format` scans the
+    # patterns before the literal's group only
+    index = _ClaimIndex(literal, tuple(patterns), fallback)
+    if len(_CLAIM_CACHE) > 16:
+        _CLAIM_CACHE.clear()
+    _CLAIM_CACHE[id(declared)] = (declared, index)
+    return index
 
 
 def _formats(
@@ -757,6 +846,33 @@ def _may_stay_float(module: str, out_features: int) -> bool:
     )
 
 
+#: An original's fused expert bank (`budget.FUSED_BANK`): one 3-D tensor holding every expert of a MoE layer.
+FUSED_EXPERT_BANK = re.compile(r"^(?P<bank>(?:.*\.)?experts)\.(?P<proj>gate_up_proj|down_proj|gate_proj|up_proj)$")
+
+
+def _bank_quantized(module: str, formats: dict[str, Stored]) -> bool:
+    """Whether an original's fused expert bank is stored quantized as one module per expert.
+
+    A build may split a fused bank (`experts.gate_up_proj`) into per-expert Linears (`experts.<e>.gate_proj` and
+    `experts.<e>.up_proj`), as AMD Quark's export does. The bank counts as quantized only when the checkpoint
+    stores such per-expert modules and every one of them is quantized; a single bf16 expert keeps it bf16.
+    """
+    m = FUSED_EXPERT_BANK.match(module)
+    if m is None:
+        return False
+    parts = ("gate_proj", "up_proj") if m["proj"] == "gate_up_proj" else (m["proj"],)
+    prefix = m["bank"] + "."
+    found = [
+        fmt
+        for name, fmt in formats.items()
+        if name.startswith(prefix)
+        and (rest := name[len(prefix) :].split("."))[0].isdigit()
+        and len(rest) == 2
+        and rest[1] in parts
+    ]
+    return bool(found) and all(fmt.weight_bits is not None for fmt in found)
+
+
 def floor_problem(formats: dict[str, Stored], menu: Sequence[str], anchor: Path | None) -> str | None:
     """Why too little of the checkpoint is stored quantized for this row, or None.
 
@@ -794,7 +910,9 @@ def floor_problem(formats: dict[str, Stored], menu: Sequence[str], anchor: Path 
     if not total:
         return None
     quantized = sum(
-        n for m, n in required.items() if (fmt := formats.get(m)) is not None and fmt.weight_bits is not None
+        n
+        for m, n in required.items()
+        if ((fmt := formats.get(m)) is not None and fmt.weight_bits is not None) or _bank_quantized(m, formats)
     )
     if quantized >= total:
         return None
@@ -909,7 +1027,9 @@ def format_problem(
         _menu_problem(body, menu),
         floor_problem(formats, menu, anchor) if floor else None,
         _engine_problem(formats, mixed=declared_mixed),
-        _row_problem(body, mixed=declared_mixed),
+        # a module that stores no packed codes is served float whatever a target claims for its name (an
+        # embedding under the "Linear" fallback): it has no group or symmetry to share with the quantized ones
+        _row_problem({m: f if m in stored else BF16 for m, f in body.items()}, mixed=declared_mixed),
     ):
         if problem is not None:
             return f"format: {problem}"

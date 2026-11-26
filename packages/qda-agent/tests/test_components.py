@@ -141,7 +141,10 @@ def test_a_resolved_yaml_loads_back_with_its_components(tmp_path):
 
 
 def test_every_builtin_component_is_registered():
-    assert sorted(COMPONENTS) == sorted(Qda.preset)
+    """qda-agent's own components are its default toolset; an installed plugin package (qda-quark's `quark`
+    toolset) adds its own under its own module and is not one of them."""
+    builtin = sorted(key for key in COMPONENTS if COMPONENTS[key].__module__.startswith("qda_agent."))
+    assert builtin == sorted(Qda.preset)
 
 
 def test_the_fisher_line_reads_the_tool_card_and_cache_rules():

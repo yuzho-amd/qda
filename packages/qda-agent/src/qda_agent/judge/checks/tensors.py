@@ -250,6 +250,9 @@ def _module_tensors(
                     if name.endswith(suffix):
                         out.setdefault(name[: -len(suffix)], {})[role] = t
                         break
+    for name, t in inv.items():
+        if name.endswith(".weight") and t[0] == "I32" and name[:-7] + ".weight_scale" in inv:
+            out.setdefault(name[:-7], {})["packed"] = t  # native Quark INT4
     return {m: r for m, r in out.items() if "packed" in r}
 
 
@@ -299,6 +302,9 @@ def _quantized(d: Path) -> dict[str, dict[str, tuple[Path, dict, int]]]:
         for suffix, slot in QUANTIZED:
             if k.endswith(suffix):
                 out.setdefault(k[: -len(suffix)], {})[slot] = t
+    for k, t in loaded(d).items():
+        if k.endswith(".weight") and t[1]["dtype"] == "I32" and "scale" in out.get(k[:-7], {}):
+            out[k[:-7]]["packed"] = t
     return {m: t for m, t in out.items() if "packed" in t and "scale" in t}
 
 

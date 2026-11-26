@@ -415,6 +415,7 @@ def prepare(
         subcommands=plan.subcommands,
         tools=plan.tools,
         template=cfg.task,
+        quant_backend=cfg.toolset.name,
     )
     (work / "TASK.md").write_text(task)
     (work / "CLOCK.md").write_text(prompt.clock(start, deadline, cfg.cards))

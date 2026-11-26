@@ -16,6 +16,9 @@ vLLM runs only in a child process (``python -m qda_quant.calib.selfgen``): it ch
 a build in the same process afterwards would write other weights (:func:`generate_isolated`).
 
 The default ``render="text"`` writes ``{"text": <rendered prompt> + <the generation, verbatim>}``.
+To request thinking explicitly, pass ``chat_template_kwargs={"enable_thinking": True}`` and use ``render="text"``
+to preserve the trajectory without reapplying an assistant chat template. ``max_tokens`` limits the thinking
+and final answer together.
 ``render="messages"`` writes ``{"messages": [{"role": "user", ...}, {"role": "assistant", ...}]}``, for loaders
 that apply the chat template themselves, as the engine's calibration loader does.
 
@@ -186,14 +189,10 @@ def resolve_sampling(
             the fallback together name none; the message names ``key`` and an example of what to pass.
     """
     got, _ = _merged(model, sampling, fallback)
-    return _validated(
-        got, key, "the model's generation_config.json names none and the config sets none"
-    )
+    return _validated(got, key, "the model's generation_config.json names none and the config sets none")
 
 
-def merge_sampling(
-    base: dict[str, Any] | None, sampling: dict[str, Any] | None, key: str
-) -> dict[str, Any]:
+def merge_sampling(base: dict[str, Any] | None, sampling: dict[str, Any] | None, key: str) -> dict[str, Any]:
     """``sampling`` over ``base``, field by field, validated as :func:`resolve_sampling` validates its result.
 
     For a caller whose settings come from a record of its own and not from the model's file (a reference build

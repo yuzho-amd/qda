@@ -95,7 +95,9 @@ def _meta_scalar() -> Iterator[None]:
     `_meta_nonzero`. The override is a dispatcher entry for the Meta key alone and goes away with `lib`.
     """
     lib = torch.library.Library("aten", "IMPL")
-    lib.impl("_local_scalar_dense", lambda _t: 0.0, "Meta")
+    # torch 2.11 registers its own Python Meta kernel (one that raises), which a plain `impl` refuses to replace
+    kw = {"allow_override": True} if "allow_override" in inspect.signature(lib.impl).parameters else {}
+    lib.impl("_local_scalar_dense", lambda _t: 0.0, "Meta", **kw)
     try:
         yield
     finally:

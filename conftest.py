@@ -10,6 +10,10 @@ from __future__ import annotations
 
 import os
 
+# The engine's memory share defaults to 0.70 on a ROCm host (`qda_quant.output.vllm_env`); frozen digests and
+# settings are recorded at the 0.85 default, so a test run reads the same value on every host.
+os.environ.setdefault("QDA_GPU_MEMORY_UTILIZATION", "0.85")
+
 
 def _selects_gpu(markexpr: str) -> bool:
     m = " ".join(markexpr.split())

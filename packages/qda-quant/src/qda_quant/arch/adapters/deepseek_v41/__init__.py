@@ -76,8 +76,11 @@ class DeepseekV41:
         from transformers import AutoConfig, AutoModelForCausalLM
         from transformers.conversion_mapping import register_checkpoint_conversion_mapping
 
-        from .config import DeepseekV41Config, DeepseekV41TextConfig
-        from .model import DeepseekV41ForCausalLM
+        try:
+            from .config import DeepseekV41Config, DeepseekV41TextConfig
+            from .model import DeepseekV41ForCausalLM
+        except ImportError:  # a transformers without `SubConfigSpec` (5.15, the ROCm vLLM 0.27.1 image): every
+            return  # other architecture still loads; a DeepSeek-V4.1 config then fails as an unknown model_type
 
         AutoConfig.register(DeepseekV41Config.model_type, DeepseekV41Config, exist_ok=True)
         AutoConfig.register(DeepseekV41TextConfig.model_type, DeepseekV41TextConfig, exist_ok=True)

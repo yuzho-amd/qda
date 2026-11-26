@@ -34,6 +34,14 @@ KEYS = {"vllm", "env", "args", "plugins", "kernels"}
 VERSION = re.compile(r"\d+\.\d+\.\d+")
 
 
+#: What `qda-quark` (the AMD Quark build backend, compressed-tensors W4A16 served by vLLM 0.27.1 on ROCm gfx950)
+#: writes: the text-only engine of a VLM checkpoint, and the Triton kernels vLLM binds there (measured). No qda
+#: target table plans ROCm, so these are listed here rather than enumerated from `TARGETS`.
+ROCM_ENV: dict[str, set[str]] = {"VLLM_ROCM_USE_AITER": {"0", "1"}}
+ROCM_ARGS: dict[str, set[Any]] = {"language_model_only": {True}}
+ROCM_KERNELS = {"QuarkW4A16", "TritonW4A16LinearKernel", "ConchLinearKernel", "TritonWNA16Experts"}
+
+
 class ServeNotAllowed(Refused):
     """The serve section holds a setting `qda build` never writes."""
 
@@ -79,6 +87,11 @@ def allowed() -> dict[str, Any]:
                             env.setdefault(k, set()).update(x for x in vals if x)
                         for k, v in plan.serve_args.items():
                             args.setdefault(k, set()).add(v)
+    for k, vals in ROCM_ENV.items():
+        env.setdefault(k, set()).update(vals)
+    for k, vals in ROCM_ARGS.items():
+        args.setdefault(k, set()).update(vals)
+    kernels.update(ROCM_KERNELS)
     return {"env": env, "args": args, "plugins": plugins, "kernels": kernels}
 
 

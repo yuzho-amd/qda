@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 import yaml
+from qda_kl.serve import INDUCTOR_PIN
 from qda_kl import cli, gencheck
 from qda_kl.eval import constraints
 from qda_kl.eval.suites import sha256_rows
@@ -898,7 +899,7 @@ def test_vllm_runner_starts_both_engines_with_no_flashinfer_jit(config, monkeypa
     want = {"VLLM_USE_FLASHINFER_SAMPLER": "0", "VLLM_ALLREDUCE_USE_FLASHINFER": "0"}
     assert [env for env, _ in seen] == [want, want]
     assert all(c["pass_config"] == {"fuse_allreduce_rms": False} for _, c in seen)
-    assert all(c["inductor_compile_config"] == {"deterministic": True} for _, c in seen)  # the pin stays
+    assert all(c["inductor_compile_config"] == INDUCTOR_PIN for _, c in seen)  # the pin stays
     assert gdn == ["triton", "triton"]
     assert not any(key in os.environ for key in gencheck.NO_JIT_ENV)
 
@@ -975,7 +976,7 @@ def test_report_records_the_checkpoints_serve_settings(config, tmp_path, monkeyp
     assert report["serve"]["args"] == {
         "linear_backend": "marlin",
         "compilation_config": {
-            "inductor_compile_config": {"deterministic": True},
+            "inductor_compile_config": INDUCTOR_PIN,
             "pass_config": {"fuse_allreduce_rms": False},
         },
         "gdn_prefill_backend": "triton",

@@ -37,6 +37,7 @@ SERVE_FLAGS = {
     "enforce_eager": "--enforce-eager",
     "gpu_memory_utilization": "--gpu-memory-utilization",
     "kv_cache_dtype": "--kv-cache-dtype",
+    "language_model_only": "--language-model-only",
     "linear_backend": "--linear-backend",
     "max_model_len": "--max-model-len",
     "max_num_batched_tokens": "--max-num-batched-tokens",
@@ -55,6 +56,7 @@ BOOLEAN_FLAGS = {
     "--enable-expert-parallel",
     "--enable-prefix-caching",
     "--enforce-eager",
+    "--language-model-only",
     "--trust-remote-code",
 }
 

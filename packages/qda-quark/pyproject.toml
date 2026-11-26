@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "qda-quark"
+version = "0.2.0"
+description = "AMD Quark as QDA's build backend for W4A16: native Quark checkpoints served directly by vLLM on ROCm"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+# amd-quark: the wheel built from the ../Quark checkout (1124_quark_as_qda_build/build_quark_wheel.sh).
+dependencies = ["qda-agent", "qda-quant", "pydantic>=2", "pyyaml", "safetensors", "torch"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/qda_quark"]
+
+[tool.hatch.build]
+artifacts = ["src/qda_quark/wiki/*.md"]
+
+[project.scripts]
+qda-quark = "qda_quark.cli:main"
+
+[project.entry-points."qda.plugins"]
+quark = "qda_quark.agent_plugin:register"
+
+[project.entry-points."vllm.general_plugins"]
+qda_quark_w4a16 = "qda_quark.vllm_plugin:register"

@@ -633,6 +633,9 @@ def build_many(
                     "serve_args": dict(serve.args),
                     # the effective batch, from this shard's own answer count unless serve_args names it
                     "max_num_seqs": engine_args["max_num_seqs"],
+                    # the engine's window: on ROCm vLLM a hybrid (GDN) model's logits move with it, so the scorer
+                    # opens its engine at the same window (`score.engine_window`)
+                    "max_model_len": window,
                     "nccl_nvls": nccl_nvls,
                     "versions": versions(),
                     "seconds": {

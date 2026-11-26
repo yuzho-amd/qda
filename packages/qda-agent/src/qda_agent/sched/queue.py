@@ -140,6 +140,8 @@ class Scheduler:
         self.uuids: dict[int, str] = {}
         if backend.exact_cards and cfg.gpus:  # resolved once: a card number is a PCI-bus-order ordinal
             uuids = devices.card_uuids(cfg.cards, proc)
+            if cfg.cards and not uuids and proc is None and devices.rocm():
+                uuids = [str(c) for c in cfg.cards]  # ROCm: ordinals are the cards' names
             if cfg.cards and not uuids:
                 raise devices.CardError(
                     f"cards {cfg.cards}: this machine has no NVIDIA driver (no {proc or devices.NV_PROC}); "
@@ -438,10 +440,10 @@ class Scheduler:
         """The CUDA environment naming `cards` (PCI-bus-order ordinals) by UUID; no GPU without `cfg.gpus`."""
         if not self.cfg.gpus:
             return {"CUDA_VISIBLE_DEVICES": ""}
-        return {
-            "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-            "CUDA_VISIBLE_DEVICES": ",".join(self.uuids[c] for c in cards),
-        }
+        names = ",".join(self.uuids[c] for c in cards)
+        if devices.rocm():  # HIP reads both; vLLM on ROCm refuses the two when they disagree
+            return {"CUDA_VISIBLE_DEVICES": names, "HIP_VISIBLE_DEVICES": names}
+        return {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": names}
 
     def _launch(self, job: Job, cards: list[int]) -> None:
         jdir = self.dir / job.id

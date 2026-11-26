@@ -6,8 +6,10 @@ Sequences run one at a time by default, because batching them changes the kernel
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from qda_quant.step import Refused
@@ -45,6 +47,14 @@ class Item:
     start: int
 
 
+#: What every teacher-forcing engine on ROCm starts with, under ``settings.args``. vLLM 0.27.1 there runs the V1 model
+#: runner, whose prompt log-probs read ``request.num_computed_tokens``; with async scheduling (its default) a batch
+#: of long, chunked sequences then reads the wrong rows: NaN log-probs for whole answers, or a GPU memory aperture
+#: violation that kills the engine (the reference of a Qwen3.5-9B corpus, both ways). Without it the same batch is
+#: exact. Scheduling only overlaps the host's work with the card's, so the numbers do not change.
+ROCM_ARGS: dict[str, Any] = {"async_scheduling": False} if os.path.exists("/dev/kfd") else {}
+
+
 def open_engine(
     model: str,
     *,
@@ -72,6 +82,7 @@ def open_engine(
         "max_model_len": max_model_len,
         "seed": seed,
         "gpu_memory_utilization": gpu_memory_utilization,
+        **ROCM_ARGS,
         **args,
     }
     check_tp(kwargs, tp)
@@ -148,8 +159,14 @@ def teacher_force(
                 )
                 diff = np.abs(engine - r["tgt"]).max()
                 if not diff <= VALIDATE_TOL:
+                    gap = np.isnan(engine) | np.isnan(r["tgt"]) | (np.abs(engine - r["tgt"]) > VALIDATE_TOL)
+                    first = int(np.argmax(gap))
                     raise RuntimeError(
-                        f"{i.key}: hook target log-probs differ from the engine's by {diff:.3g}"
+                        f"{i.key}: hook target log-probs differ from the engine's by {diff:.3g} at "
+                        f"{int(gap.sum())} of {len(engine)} scored positions (first: position "
+                        f"{i.start + first} of {len(i.tokens)}, engine {engine[first]:.6g}, hook "
+                        f"{float(r['tgt'][first]):.6g}; engine NaN {int(np.isnan(engine).sum())}, hook NaN "
+                        f"{int(np.isnan(r['tgt']).sum())})"
                     )
                 r["validate_max_abs_diff"] = np.array(diff)
             out[i.key] = r

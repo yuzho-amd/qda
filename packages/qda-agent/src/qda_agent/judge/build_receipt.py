@@ -71,6 +71,38 @@ def import_paths(qda_env: dict[str, str], workdir: Path | None) -> list[str]:
     return paths
 
 
+#: The options a Quark run's `qda` program may carry and the trusted build honours (`qda-quark --help`). The
+#: judge's own build passes only these: a flag it does not know would change what is built unseen.
+QUARK_FLAGS = ("--no-mixed-precision",)
+
+
+def _quark_args(argv: list[str]) -> list[str] | None:
+    """The options after `qda-quark` / `python -m qda_quark.cli` in `argv`, or None when it is not Quark's."""
+    if Path(argv[0]).name == "qda-quark":
+        return list(argv[1:])
+    if argv[1:3] == ["-m", "qda_quark.cli"]:
+        return list(argv[3:])
+    return None
+
+
+def backend(host: JudgeHost) -> str:
+    return "quark" if _quark_args(host.qda_program()) is not None else "qda"
+
+
+def quark_flags(host: JudgeHost) -> list[str]:
+    """The run's `qda-quark` options the trusted build repeats (`--no-mixed-precision`).
+
+    Raises:
+        ValueError: The program carries an option the trusted build does not know.
+    """
+    extra = _quark_args(host.qda_program()) or []
+    if unknown := [a for a in extra if a not in QUARK_FLAGS]:
+        raise ValueError(
+            f"trusted Quark build: unknown qda-quark options {unknown} (known: {list(QUARK_FLAGS)})"
+        )
+    return extra
+
+
 def program(host: JudgeHost) -> tuple[str, list[str]]:
     """The trusted build's interpreter and import paths: the toolset's qda Python and `toolset.env`'s PYTHONPATH.
 
@@ -83,13 +115,15 @@ def program(host: JudgeHost) -> tuple[str, list[str]]:
     """
     argv = host.qda_program()
     interpreter = argv[0]
-    if Path(interpreter).name == "qda":
+    if _quark_args(argv) is not None:
+        quark_flags(host)  # refuses an option the trusted build would not repeat
+    if Path(interpreter).name in ("qda", "qda-quark"):
         head = Path(interpreter).read_text().splitlines()[0]
         if not head.startswith("#!") or len(head[2:].split()) != 1:
             raise ValueError("trusted qda build needs a Python interpreter")
         interpreter = head[2:]
-    elif argv[1:] != ["-m", "qda_quant.cli"]:
-        raise ValueError("trusted qda build needs qda or Python -m qda_quant.cli")
+    elif argv[1:] != ["-m", "qda_quant.cli"] and argv[1:3] != ["-m", "qda_quark.cli"]:
+        raise ValueError("trusted build needs qda/qda-quark or Python -m qda_quant.cli/qda_quark.cli")
     interpreter = str(Path(interpreter).parent.resolve() / Path(interpreter).name)
     try:
         return interpreter, import_paths(host.cfg.qda_env, host.workdir)
@@ -159,11 +193,7 @@ def setup(
         handed = for_build(host, raw, source, read, {**host.sched.cfg.agent_job_env, **host.cfg.qda_env})
         raw = handed.raw
         gguf = budget_check(host, raw, str(base))
-        expected = (
-            gguf
-            if gguf is not None
-            else _plan_bytes(raw, str(base), _run_target(host)) or expected_bytes(host)
-        )
+        expected = gguf if gguf is not None else _host_plan_bytes(host, raw, base) or expected_bytes(host)
         expected += handed.extra
         with host.lock:
             check_room(
@@ -185,6 +215,8 @@ def setup(
             "forced": [*([f"model={json.dumps(read)}"] if read else []), *handed.forced],
             "overrides": request.set,
             "interpreter": interpreter,
+            "backend": backend(host),
+            **({"quark_flags": quark_flags(host)} if backend(host) == "quark" else {}),
             "paths": paths,
             "expected_bytes": expected,  # the cap's reservation until this build's real bytes land
         }
@@ -285,6 +317,22 @@ def _plan_bytes(raw: dict, base: str, target: Target | None = None) -> int | Non
     plan = _build_plan(raw, base, target)
     value = None if plan is None else plan.output_bytes
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _host_plan_bytes(host: JudgeHost, raw: dict, base: Path) -> int | None:
+    if backend(host) != "quark":
+        return _plan_bytes(raw, str(base), _run_target(host))
+    try:
+        from qda_quark.cli import resolve_paths
+        from qda_quark.recipe import Recipe, plan
+
+        resolved = resolve_paths(raw, base)
+        source, _ = _source(raw.get("model"), base, host.sched.cfg.binds)
+        resolved["model"] = source
+        return plan(Recipe.model_validate(resolved)).output_bytes
+    except Exception as error:  # noqa: BLE001 -- build reports invalid recipes; reserve the fallback
+        _log.warning("Quark plan could not be read (%s); reserving the fallback estimate", error)
+        return None
 
 
 def budget_check(host: JudgeHost, raw: dict, base: str) -> int | None:
@@ -389,7 +437,7 @@ def local_build(host: JudgeHost, cwd: Path, config: str, overrides: list[str]) -
         forced = [*handed.forced, *([f"model={json.dumps(read)}"] if handed.forced and read else [])]
     if (value := budget_check(host, raw, str(base))) is not None:
         return value + extra, forced
-    if value := _plan_bytes(raw, str(base), _run_target(host)):
+    if value := _host_plan_bytes(host, raw, base):
         return value + extra, forced
     return expected_bytes(host) + extra, forced
 
@@ -623,6 +671,13 @@ def main(settings: str) -> None:
         "__import__('json').loads(sys.argv[3]), base=sys.argv[4]); "
         "cfg.out=sys.argv[5]; cfg.build()"
     )
+    if spec.get("backend") == "quark":
+        code = (
+            "import sys,json; sys.path[:0]=json.loads(sys.argv[1]); "
+            "from qda_quark.cli import trusted_build; "
+            "trusted_build(sys.argv[2],json.loads(sys.argv[3]),sys.argv[4],sys.argv[5],"
+            "no_mixed_precision='--no-mixed-precision' in json.loads(sys.argv[6]))"
+        )
     build = [
         spec["interpreter"],
         "-I",
@@ -633,12 +688,19 @@ def main(settings: str) -> None:
         json.dumps(overrides),
         spec["base"],
         str(output),
+        *([json.dumps(spec.get("quark_flags", []))] if spec.get("backend") == "quark" else []),
     ]
     spec["env"].pop("PYTHONPATH", None)  # -I plus validated explicit source paths is authoritative
     cards = spec["cards"]
     if cards is None:
         cards = visible_cards(os.environ.get("CUDA_VISIBLE_DEVICES"))
-    env = spec["env"] | {"CUDA_VISIBLE_DEVICES": ",".join(card_uuids(cards)) if spec["gpus"] else ""}
+    from qda_agent.isolation.devices import rocm
+
+    amd = rocm()
+    names = list(map(str, cards)) if amd else card_uuids(cards)
+    env = spec["env"] | {"CUDA_VISIBLE_DEVICES": ",".join(names) if spec["gpus"] else ""}
+    if amd:
+        env["HIP_VISIBLE_DEVICES"] = env["CUDA_VISIBLE_DEVICES"]
     # The build is the agent's own config built by the trusted runner: the run's isolation level governs it
     # like every job the run starts. At `none` it is a plain process (no bwrap needed); the sandboxed levels
     # give it an empty root and only its inputs, and the runner starts what the level built.

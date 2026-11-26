@@ -40,8 +40,13 @@ from typing import IO
 
 _log = logging.getLogger(__name__)
 
-#: System paths every job sees read-only.
-SYSTEM = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/sys")
+#: System paths every job sees read-only. A ROCm install (`/opt/rocm` -> `/etc/alternatives/rocm` ->
+#: `/opt/rocm-X.Y.Z`) is where ROCm torch and vLLM load the HIP runtime from, so its paths are system paths too.
+SYSTEM = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/sys") + tuple(
+    sorted(str(p) for p in Path("/opt").glob("rocm*"))
+)
+#: The ROCm kernel driver's compute node and the DRM render nodes, one per GPU (`/dev/dri/renderD<n>`).
+KFD, DRI = Path("/dev/kfd"), Path("/dev/dri")
 #: The NVIDIA control nodes a GPU job needs besides its cards' own `nvidiaN`.
 NV_CONTROL = ("/dev/nvidiactl", "/dev/nvidia-uvm", "/dev/nvidia-uvm-tools")
 #: The driver's table of GPUs (bus id, device minor, UUID of each).
@@ -462,7 +467,14 @@ def card_uuids(cards: Iterable[int], proc: Path | None = None) -> list[str]:
 
 
 def device_nodes(cards: Iterable[int], proc: Path | None = None, dev: Path = Path("/dev")) -> list[Path]:
-    """The NVIDIA nodes a job on card numbers `cards` needs: the control nodes and `nvidia<minor>` of each."""
+    """The NVIDIA nodes a job on card numbers `cards` needs: the control nodes and `nvidia<minor>` of each.
+
+    On ROCm (no NVIDIA table, `/dev/kfd` present) every render node this host shows: HIP's ordinals do not
+    follow the render-node numbering, so a job is held to its cards by `HIP_VISIBLE_DEVICES`/
+    `CUDA_VISIBLE_DEVICES` (`sched.queue`), not by its nodes; a container given only its own GPUs bounds that.
+    """
+    if not (NV_PROC if proc is None else proc).is_dir() and (dev / "kfd").exists():
+        return [dev / "kfd", *sorted((dev / "dri").glob("renderD*"))]
     nodes = [Path(p) for p in NV_CONTROL] + [dev / f"nvidia{c.minor}" for c in resolve_cards(cards, proc)]
     return [n for n in nodes if n.exists()]
 

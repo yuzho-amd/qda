@@ -124,7 +124,10 @@ def test_the_gencheck_original_cache_key_is_frozen(tmp_path: Path, monkeypatch: 
     # different prefill kernel than FlashInfer's, so answers cached before must not be reused. Was eeaa70ae...cc08.
     # Changed again on purpose: no_jit starts both engines with FlashInfer autotune off
     # (enable_flashinfer_autotune: false), a serve setting the key holds. Was 88696752...3049.
-    expected = "fe751333d2885a3f49f3f3b109f46b9fe6f739783c081fb37dbd0dce93bc47e4"
+    # Changed again on purpose (ROCm vLLM 0.27.1, 2026-11-24): the reduction pin now also fixes combo kernels on
+    # with benchmark_combo_kernel off (serve.INDUCTOR_PIN; Inductor's deterministic mode refuses that timing), a
+    # compile setting the key holds. Was fe751333...c47e4.
+    expected = "99e815bd96aaf18008c32d1789d6806135d2a50552e08f9722d6a33b9d894865"
     assert original_cache_key(config, read_prompts(config)) == expected
 
 

@@ -54,7 +54,7 @@ from qda_agent.judge.config import JudgeSettings
 from qda_agent.judge.custody import free_floor, space_problem
 from qda_agent.room import Place, cache_room, full_line, room_notes
 from qda_agent.run_config import PREPARE_MARK
-from qda_agent.toolsets import Qda
+from qda_agent.toolsets import TOOLSETS, Qda
 
 if TYPE_CHECKING:
     from qda_agent.agents import Backend
@@ -254,6 +254,13 @@ class Prepare:
     python: Path = Path(sys.executable)
     serve_python: Path = Path(sys.executable)
     sign_in_dir: Path | None = None
+    #: `--builder`: who builds candidate 0 and every agent build: `qda` (qda-quant) or `quark` (AMD Quark through
+    #: `qda-quark`, native Quark W4A16 served by vLLM on ROCm). The judge, KL and hand-in are the same.
+    builder: str = "qda"
+    #: `--no-mixed-precision` (Quark only): no `judge.budget_bpw`, so the judge's format floor requires every
+    #: default-quantized decoder Linear stored in the row's format; the menu is that format alone, and the
+    #: agent's `qda build`/`qda plan` run `qda-quark --no-mixed-precision`, which refuses bf16 exceptions on the CPU.
+    no_mixed_precision: bool = False
     #: The backend the registry resolved from `backend` and `sign_in_dir`, with its own defaults and validators.
     agent: Backend = field(init=False)
 
@@ -266,6 +273,12 @@ class Prepare:
             raise Refusal(why, code=ENVIRONMENT)  # name the cards you hold, or unset CUDA_VISIBLE_DEVICES
         self.out = Path(self.out).expanduser().resolve()
         self.format, self.given, self.explicit_group = _requested_format(self.format)
+        if self.builder == "quark" and (self.format == "gguf-q4km" or self.given.weight_bits != 4 or self.given.act != "bf16"):
+            raise Refusal(f"--builder quark builds W4A16 only (w4a16[-g32|-g64]), not {self.format}")
+        if self.no_mixed_precision and self.builder != "quark":
+            raise Refusal("--no-mixed-precision is for --builder quark")
+        if self.no_mixed_precision and self.budget_bpw is not None:
+            raise Refusal("--no-mixed-precision writes no bpw budget; drop --budget-bpw")
         self.fmt = self.given
         #: What `resolve_format` chose, as `prepare.json` records it (`format_choice`); None until it decides.
         self.format_choice: dict[str, Any] | None = None
@@ -408,7 +421,7 @@ class Prepare:
         0's recipe and `search.yaml` both carry. The default group size is lowered only across 128 > 64 > 32;
         per-channel is a different preset and is refused unless `--format` named it.
         """
-        if self.gguf:
+        if self.gguf or self.quark:  # a Quark plan checks each module's group itself (no CUDA target table)
             return None
         modules = None
         source = ""
@@ -542,6 +555,30 @@ class Prepare:
     def qda(self) -> list[str]:
         return [str(self.python), "-m", "qda_quant.cli"]
 
+    @property
+    def quark(self) -> bool:
+        """Whether AMD Quark (`qda-quark`) builds this search's checkpoints."""
+        return self.builder == "quark"
+
+    def builder_cmd(self) -> list[str]:
+        """The program candidate 0 and the agent's builds run: `qda-quark` for a Quark search."""
+        if self.quark:
+            flag = ["--no-mixed-precision"] if self.no_mixed_precision else []
+            return [str(self.python), "-m", "qda_quark.cli", *flag]
+        return self.qda()
+
+    def quark_recipe(self) -> dict[str, Any]:
+        """Candidate 0 of a Quark search: plain GPTQ (Quark's per-model module list and defaults) at the run's
+        format, the paper's candidate 0 (`FORMATS`), on the calib step's file."""
+        return {
+            "model": str(self.model_dir),
+            "out": str(self.cand0),
+            "format": group_size.spelling(self.fmt),
+            "steps": [{"gptq": {"damp_percent": 0.01, "desc_act": True}}],
+            "calib": {"file": {"path": str(self.calib_path), "samples": CALIB_SAMPLES, "seqlen": CALIB_SEQLEN}},
+            "meta": {"candidate0": "plain GPTQ (AMD Quark)"},
+        }
+
     def qda_kl(self) -> list[str]:
         return [str(self.serve_python), "-m", "qda_kl.cli"]
 
@@ -555,6 +592,8 @@ class Prepare:
         `template=False` and `imatrix=False` are the recipe without those, which writes the same file (an
         earlier prepare's recipe).
         """
+        if self.quark:
+            return self.quark_recipe()
         recipe = cand0.candidate0_recipe(
             self.build_inputs(),
             method=FORMATS[self.format],
@@ -796,8 +835,20 @@ def ref_card_bytes(cards: Sequence[int]) -> int | None:
     """
     from qda_quant.intake.fisher import CARD_SHARE
 
-    from qda_agent.isolation.devices import resolve_cards, smi_memory
+    from qda_agent.isolation.devices import resolve_cards, rocm, smi_memory
 
+    if rocm() and smi_memory() is None:  # no nvidia-smi: ask HIP in a child process; cards are ordinals
+        probe = (
+            "import sys, torch; print(min(torch.cuda.get_device_properties(int(c)).total_memory "
+            "for c in sys.argv[1:]))"
+        )
+        try:
+            run = subprocess.run(
+                [sys.executable, "-c", probe, *map(str, cards)], capture_output=True, text=True, timeout=300
+            )
+            return int(int(run.stdout.strip().splitlines()[-1]) * CARD_SHARE) if run.returncode == 0 else None
+        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+            return None
     try:
         memory = {card.bus: total for card, total in smi_memory() or ()}
         sizes = [memory[card.bus] for card in resolve_cards(cards)]
@@ -1489,6 +1540,8 @@ def _cand0_step(p: Prepare) -> Step:
                 f"{p.model_dir}: no model revision is recorded; run the model step first (it records the "
                 "revision candidate 0 is built from)"
             )
+        if p.quark:
+            return _quark_cand0(p, recipe(), source)
         if p.gguf and not p.imatrix.is_file():
             raise Refusal(
                 f"no importance matrix at {p.imatrix}: run the same prepare again (a GGUF "
@@ -1534,10 +1587,40 @@ def _cand0_step(p: Prepare) -> Step:
         )
 
     def commands() -> list[list[str]]:
-        build = [*p.qda(), "build", str(p.cand0.with_name(f"{p.cand0.name}.recipe.yaml"))]
+        build = [*p.builder_cmd(), "build", str(p.cand0.with_name(f"{p.cand0.name}.recipe.yaml"))]
         return ([_convert_command(p)] if p.gguf and not p.bf16.is_file() else []) + [build]
 
     return Step("cand0", p.cand0, commands, done, run)
+
+
+def _quark_cand0(p: Prepare, recipe: str, source: str) -> None:
+    """Build candidate 0 with `qda-quark` on the prepare's first card (a Quark build loads the model on one)."""
+    if p.cand0.exists():
+        raise Refusal(f"{p.cand0} is an unfinished or other build; remove it and its .recipe.yaml")
+    written = p.cand0.with_name(f"{p.cand0.name}.recipe.yaml")
+    written.parent.mkdir(parents=True, exist_ok=True)
+    written.write_text(recipe)
+    from qda_quark.baselines import install_candidate0
+    selected = install_candidate0(p.model_dir, p.cand0, original=p.repo,
+                                  group=int(p.given.group_size),
+                                  budget=p.budget.bpw if p.budget.kind == "number" else None)
+    p.save(quark_baseline_selection=selected)
+    if selected.get("selected"):
+        p.save(cand0={"path": str(p.cand0), "method": "amd-quark", "build_s": 0, "source": source,
+                      "baseline_source": selected["selected"]})
+        return
+    card = str(p.cards[0])
+    env = {**os.environ, "CUDA_VISIBLE_DEVICES": card, "HIP_VISIBLE_DEVICES": card}
+    t0 = time.time()
+    subprocess.run([*p.builder_cmd(), "build", str(written)], check=True, env=env)
+    wall = time.time() - t0
+    built = _json(p.cand0 / "build.json")
+    seconds = built.get("load_to_saved_s") or wall
+    # The local GPTQ fallback is explicitly distinguished from an AMD release.
+    built["baseline_source"] = {"origin": "local-quark-gptq", "reason": selected["fallback_reason"]}
+    (p.cand0 / "build.json").write_text(json.dumps(built, indent=1) + "\n")
+    p.save(cand0={"path": str(p.cand0), "method": "gptq", "build_s": round(float(seconds), 3),
+                  "source": source, "baseline_source": built["baseline_source"]})
 
 
 def _convert_command(p: Prepare) -> list[str]:
@@ -1882,7 +1965,7 @@ def search_config(p: Prepare) -> dict[str, Any]:
         Refusal: a step this config needs has not run (the message names it).
     """
     made = p.state.get("cand0") or {}
-    if not made.get("build_s") or not p.cand0.is_dir():
+    if made.get("build_s") is None or not p.cand0.is_dir():
         raise Refusal(f"no candidate 0 at {p.cand0}: run the same prepare again to build it")
     # The registry's backend with its own defaults (`qda_agent.backends`), as the config holds it.
     backend = p.agent.model_dump(mode="json", exclude_none=True)
@@ -1893,7 +1976,8 @@ def search_config(p: Prepare) -> dict[str, Any]:
         backend.pop("model", None)
     model = str(p.model_dir)
     sets = {name: str(p.pools / f"{name}.jsonl") for name in AGENT_POOLS}
-    components = [{"name": "data", "sets": sets} if c == "data" else c for c in Qda.preset]
+    preset = TOOLSETS["quark"].preset if p.quark else Qda.preset
+    components = [{"name": "data", "sets": sets} if c == "data" else c for c in preset]
     judge: dict[str, Any] = {
         "serve_python": str(p.serve_python),
         "kl_ref": str(p.ref),
@@ -1902,7 +1986,7 @@ def search_config(p: Prepare) -> dict[str, Any]:
         "eval_max_tokens": eval_max_tokens(p.model_dir),
         "head": head_rule(p.model_dir),
         "select_candidate0": True,
-        "candidate0_build_s": made["build_s"],
+        "candidate0_build_s": made["build_s"] or None,
     }
     if p.gguf:
         floor = p.state.get("floor") or {}
@@ -1930,7 +2014,14 @@ def search_config(p: Prepare) -> dict[str, Any]:
             if floor.get("cards"):
                 judge["measured_cards"] = int(floor["cards"])
     else:
-        judge |= {"format_reference": str(p.cand0), "budget_bpw": p.budget_value()}
+        judge |= {"format_reference": str(p.cand0)}
+        # no budget: the judge's format floor holds instead (`intake.admission_problem`)
+        if p.no_mixed_precision:
+            judge["format_menu"] = [group_size.spelling(p.fmt)]
+        else:
+            judge["budget_bpw"] = p.budget_value()
+        if p.quark:  # the trial run builds a qda-quant recipe; a Quark search's candidate 0 was built by prepare
+            judge["candidate0_smoke"] = False
         if p.head_lease:
             judge["head_lease"] = True
     row_format = p.format if p.gguf else group_size.spelling(p.fmt)  # the task and end report name it
@@ -1950,7 +2041,12 @@ def search_config(p: Prepare) -> dict[str, Any]:
         "isolation": {"level": "none"},
         "scheduler": {"name": "qsched", "readable": [model]},
         "launcher": {"name": "local"},
-        "toolset": {"name": "qda", "python": str(p.python), "components": components},
+        "toolset": {
+            "name": "quark" if p.quark else "qda",
+            "python": str(p.python),
+            "components": components,
+            **({"qda": p.builder_cmd()} if p.quark else {}),
+        },
         "contamination": {"name": "none"},
         "judge": judge,
     }
@@ -2134,7 +2230,10 @@ def show_plan(p: Prepare, steps: list[Step]) -> str:
             value = str(p.budget_value()) if p.gguf else f"{p.budget_value():g}"
         read = f", read from {p.hub.source}: {value}"
     lines.append(
-        f"  budget: {p.budget} ({unit}){read}"
+        f"  budget: none (--no-mixed-precision: every default-quantized decoder Linear stored "
+        f"{group_size.spelling(p.fmt)}, no bf16 exceptions)"
+        if p.no_mixed_precision
+        else f"  budget: {p.budget} ({unit}){read}"
         + ("" if p.gguf else f"; head lease {'on' if p.head_lease else 'off'}")
     )
     lines.append(  # the search's deadline is the GPU-hours over the cards (`RunConfig.wall_s`)
@@ -2274,6 +2373,20 @@ def add_parser(sub: Any) -> Any:
         "body under --budget-bpw (judge.head_lease); default on for w4a4, off otherwise; not for gguf-q4km",
     )
     p.add_argument(
+        "--builder",
+        choices=("qda", "quark"),
+        default="qda",
+        help="who builds candidate 0 and the agent's builds: qda (qda-quant) or quark (AMD Quark via qda-quark, "
+        "W4A16 for vLLM on ROCm)",
+    )
+    p.add_argument(
+        "--no-mixed-precision",
+        action="store_true",
+        help="with --builder quark: no bpw budget and a menu of the row's W4A16 format alone, so the judge requires "
+        "every default-quantized decoder Linear stored W4A16 (no bf16 exceptions); the agent's qda plan/build refuse "
+        "them too",
+    )
+    p.add_argument(
         "--calib",
         type=Path,
         metavar="FILE",
@@ -2299,6 +2412,8 @@ def main(args: Any) -> int:
             head_lease=args.head_lease,
             sensitivity=args.sensitivity,
             calib_file=args.calib,
+            builder=args.builder,
+            no_mixed_precision=args.no_mixed_precision,
             backend=args.backend,
             sign_in_dir=args.sign_in_dir,
         )

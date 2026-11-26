@@ -615,6 +615,30 @@ def test_local_backend_keeps_the_schedulers_uuids(tmp_path, monkeypatch):
     assert s.get("j").state is State.done and s.log("j").split() == ["PCI_BUS_ID", "GPU-o3"]
 
 
+def test_a_rocm_job_gets_its_cards_by_ordinal_under_both_names(tmp_path, monkeypatch, rocm_host):
+    """ROCm has no NVIDIA table: card numbers are HIP ordinals, given as HIP_VISIBLE_DEVICES and CUDA_VISIBLE_DEVICES
+    alike (vLLM on ROCm refuses the two when they disagree), with no CUDA_DEVICE_ORDER."""
+    monkeypatch.setattr("qda_agent.isolation.devices.card_uuids", lambda cards, proc=None: [])  # no NVIDIA driver
+    run = tmp_path / "run"
+    s = Scheduler(
+        run, SchedConfig(cards=[2, 3], budget_s=600), LocalBackend(1), FakeClock(time.time()), proc=None
+    )
+    s.submit(
+        ["bash", "-c", "echo ${CUDA_DEVICE_ORDER:-none} $HIP_VISIBLE_DEVICES $CUDA_VISIBLE_DEVICES"],
+        str(tmp_path),
+        name="j",
+        expected_s=5,
+        origin="judge",
+        kind=Kind.score,
+    )
+    t = time.time() + 10
+    while s.pending():
+        assert time.time() < t
+        s.tick()
+        time.sleep(0.02)
+    assert s.get("j").state is State.done and s.log("j").split() == ["none", "2", "2"]
+
+
 @needs_bwrap
 def test_agent_jobs_get_the_toolsets_python(tmp_path):
     """`toolset.python` is the `python` of every agent job (its bin/ first on PATH), not qda-agent's own."""

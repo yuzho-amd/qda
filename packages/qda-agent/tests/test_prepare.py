@@ -2070,3 +2070,29 @@ def test_a_search_config_an_earlier_prepare_wrote_says_so_and_names_the_prepare_
     with pytest.raises(ConfigError) as refused:
         RunConfig.load(p.config)
     assert refused.value.fix is None and "earlier qda-agent prepare" not in str(refused.value)
+
+
+def test_no_mixed_precision_writes_no_budget_a_single_format_menu_and_the_cli_flag(tmp_path):
+    """--no-mixed-precision (Quark): no judge.budget_bpw (so the format floor holds at intake), the row's format
+    as the whole menu, and qda-quark --no-mixed-precision for the agent's builds and plans."""
+    p = prepared(tmp_path, builder="quark", no_mixed_precision=True)
+    assert p.builder_cmd()[-3:] == ["-m", "qda_quark.cli", "--no-mixed-precision"]
+    p.cand0.mkdir(parents=True)
+    p.state["cand0"] = {"build_s": 1.0}
+    cfg = P.search_config(p)
+    assert "budget_bpw" not in cfg["judge"] and cfg["judge"]["format_menu"] == ["w4a16"]
+    assert cfg["toolset"]["qda"][-1] == "--no-mixed-precision"
+    # without the flag: the row's default budget, the default menu, and no flag
+    q = P.Prepare(p.model, tmp_path / "out2", python=p.python, serve_python=p.serve_python, builder="quark")
+    q.cand0.mkdir(parents=True)
+    q.state["cand0"] = {"build_s": 1.0}
+    cfg = P.search_config(q)
+    assert cfg["judge"]["budget_bpw"] == 4.4 and "format_menu" not in cfg["judge"]
+    assert cfg["toolset"]["qda"][-1] == "qda_quark.cli"
+
+
+def test_no_mixed_precision_is_for_quark_and_takes_no_budget(tmp_path):
+    with pytest.raises(P.Refusal, match="for --builder quark"):
+        prepared(tmp_path, no_mixed_precision=True)
+    with pytest.raises(P.Refusal, match="drop --budget-bpw"):
+        prepared(tmp_path / "x", builder="quark", no_mixed_precision=True, budget_bpw="4.4")
