@@ -154,14 +154,17 @@ def _restore_config(model: Path, out: Path) -> None:
     (out / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")
 
 
-#: The steps Quark solves with the routed experts packed (``QUARK_FUSED_MOE_ALGO=1``): the GPTQ family only; Quark
-#: refuses the switch with any other algorithm (rotation, smoothing, AWQ, imatrix) and without one (round-to-nearest).
+#: The steps Quark solves with the routed experts packed (``QUARK_FUSED_MOE_ALGO=1``): the GPTQ family; Quark
+#: refuses the switch with any other algorithm (smoothing, AWQ, imatrix) and without one (round-to-nearest).
 PACKED_STEPS = frozenset({"gptq", "gptaq"})
+#: Transforms the installed Quark (quark/0003) runs on the packed model ahead of a ``PACKED_STEPS`` solver: R1
+#: rotates the packed expert tensors and the router through equivalent 2D views.
+PACKED_TRANSFORMS = frozenset({"rotation"})
 
 
 def wants_packed_experts(recipe: Recipe) -> bool:
-    """Whether a build of ``recipe`` solves the routed experts packed: the model has routed experts and every step
-    is in ``PACKED_STEPS`` (at least one).
+    """Whether a build of ``recipe`` solves the routed experts packed: the model has routed experts, every step is
+    in ``PACKED_STEPS`` or ``PACKED_TRANSFORMS``, and at least one is a ``PACKED_STEPS`` solver.
 
     Packed, one batched GPTQ/GPTAQ solve covers every expert of a bank, and their Hessian forwards are batched
     (Quark QUARK-1288): the per-expert math is the same, the floating-point order is not, so the codes are not
@@ -169,7 +172,7 @@ def wants_packed_experts(recipe: Recipe) -> bool:
     names = [next(iter(s)) for s in recipe.steps]
     cfg = json.loads((Path(recipe.model) / "config.json").read_text())
     experts = (cfg.get("text_config") or cfg).get("num_experts") or 0
-    return bool(experts and names and set(names) <= PACKED_STEPS)
+    return bool(experts and set(names) & PACKED_STEPS and set(names) <= PACKED_STEPS | PACKED_TRANSFORMS)
 
 
 def packed_experts(recipe: Recipe) -> bool:

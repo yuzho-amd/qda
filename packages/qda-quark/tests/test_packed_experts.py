@@ -29,7 +29,7 @@ def tiny(tmp_path_factory):
     return tiny_model(root / "dense"), tiny_model(root / "moe", moe=True)
 
 
-def test_only_gptq_family_recipes_of_a_routed_expert_model_are_packed(tiny):
+def test_gptq_family_recipes_of_a_routed_expert_model_are_packed_with_or_without_rotation(tiny):
     from qda_quark.build import wants_packed_experts
 
     dense, moe = tiny
@@ -39,7 +39,9 @@ def test_only_gptq_family_recipes_of_a_routed_expert_model_are_packed(tiny):
     assert not wants_packed_experts(
         _recipe(moe, [])
     )  # round-to-nearest: Quark refuses the switch without a solver
-    assert not wants_packed_experts(_recipe(moe, [{"rotation": {}}, g]))  # Quark refuses rotation with it
+    assert wants_packed_experts(_recipe(moe, [{"rotation": {}}, g]))  # quark/0003: R1 through 2D views
+    assert wants_packed_experts(_recipe(moe, [{"rotation": {}}, a]))
+    assert not wants_packed_experts(_recipe(moe, [{"rotation": {}}]))  # no solver: round to nearest
     assert not wants_packed_experts(_recipe(moe, [{"autosmoothquant": {}}, g]))
     assert not wants_packed_experts(_recipe(moe, [{"awq": {}}]))
     assert not wants_packed_experts(_recipe(dense, [g]))  # no routed experts
@@ -57,7 +59,7 @@ def test_an_imported_quark_is_switched_in_place(tiny, monkeypatch):
     assert packed_experts(_recipe(moe, [{"gptq": {}}])) is True
     assert consts.QUARK_FUSED_MOE_ALGO is True and user.QUARK_FUSED_MOE_ALGO is True
     assert os.environ["QUARK_FUSED_MOE_ALGO"] == "1"
-    assert packed_experts(_recipe(moe, [{"rotation": {}}, {"gptq": {}}])) is False
+    assert packed_experts(_recipe(moe, [{"autosmoothquant": {}}, {"gptq": {}}])) is False
     assert consts.QUARK_FUSED_MOE_ALGO is False and user.QUARK_FUSED_MOE_ALGO is False
     assert os.environ["QUARK_FUSED_MOE_ALGO"] == "0"
 

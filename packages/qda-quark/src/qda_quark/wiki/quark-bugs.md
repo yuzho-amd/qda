@@ -1,6 +1,6 @@
 # quark-bugs
 
-Defects found in AMD Quark (the installed wheel: commit 580b305062f) while it was put behind `qda build`, each fixed in Quark's own
+Defects found in AMD Quark (the installed wheel: commit 580b305062f plus the fixes below) while it was put behind `qda build`, each fixed in Quark's own
 source and covered by a regression test there; and the limits that remain. The installed wheel is built from the
 patched source (`build_quark_wheel.sh`); a build whose checkpoint does not match what `qda plan` priced fails,
 naming the wheel. None of the fixes adds an algorithm of another library.
@@ -21,6 +21,7 @@ naming the wheel. None of the fixes adds an algorithm of another library.
 | a scaling group containing a bf16 Linear (a router, a gate) stopped the build | a norm could not be folded into all of its readers | a float reader takes the scale without being searched |
 | AutoSmoothQuant's RMSE was mean(abs(error)^0.5) | not the stated loss | sqrt(mean(error^2)); ranks as MSE |
 | `rotation` with the default `rotation_size` read a config field composite configs do not have; `random_r1` was refused with any `rotation_size` | the documented default crashed on this architecture | sizes are read from the text config |
+| `rotation` was refused with packed routed experts (`QUARK_FUSED_MOE_ALGO=1` allowed only the GPTQ family; the rotation accepted only `nn.Linear`, while packed experts are 3D `QuantBatchedExpertLinear` banks and the router is the model's own module) | every rotation + solver build solved the experts one at a time: 2.5-6 h on a 35B MoE instead of under an hour | `rotation` runs ahead of `gptq`/`gptaq` on the packed model; the banks and the router are rotated through equivalent 2D views and written back (the rotated weights equal the per-expert rotation's) |
 
 ## Limits that remain (not bugs of a recipe `qda plan` admits)
 
