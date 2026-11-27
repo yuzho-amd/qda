@@ -2,7 +2,8 @@
 
 Which Quark algorithm implements each card, what a recipe can set, what `qda plan` fixes, and what Quark has that
 this search leaves out. Source: AMD Quark at commit 580b305062f plus the fixes in [quark-bugs](quark-bugs.md),
-as installed (`quark/torch/algorithm/`, `quark/torch/quantization/`). The settings section at the end of this page is
+as installed (`quark/torch/algorithm/`, `quark/torch/quantization/`). For observable triggers, comparisons and
+trade-offs for each offered method, read [method-selection](method-selection.md). The settings section at the end of this page is
 generated from the installed Quark's config classes, so it lists every field Quark has, with Quark's own default
 for this model type. How steps stack: [stacking](stacking.md).
 
@@ -66,7 +67,8 @@ lie between).
 - `rotation`: `r1: true`; `r2`, `r3`, `r4`, `online_r1_rotation`, `trainable`, `train_smooth` off. R2 does not
   commute with the elementwise output gate of full attention and has no pair on linear-attention blocks; R3, R4
   and online R1 add an operator at inference; the trained variants are tuning. `random_r1: false`: seeded random
-  signs are deferred in this search (they give the same group statistics as the plain matrix).
+  signs are deferred in this search. A smaller `rotation_size` mixes only within its blocks; it is a separate
+  transform to measure, not a guaranteed equivalent of full-width rotation.
 - `gptq`, `gptaq`: `static_groups: true`. The native checkpoint stores contiguous groups; nothing serves dynamic ones.
 - Formats: W4A16 only, groups 32/64/128, routed experts symmetric, one group per checkpoint, one symmetry for the
   dense modules and one for the experts, whole serving units ([grid-scheme](methods/grid-scheme.md)).

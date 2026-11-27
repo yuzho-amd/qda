@@ -15,7 +15,11 @@ Every card has the same parts: `Addresses:` a phenomenon and how to measure it o
 `Mechanism:` what Quark does, `Effect:` how it moves that measured quantity, `Quark step:` the recipe step and the
 settings that change the result, `Preconditions:`, `Inference overhead:`, `Pitfalls:`. A card says nothing about
 how a build of any model came out; whether a method moves the quantity on your model, and what that is worth, is
-your measurement. This is a catalogue of what can be tried, in no order.
+your measurement. The cards are a mechanism catalogue, not an experiment order. Before choosing a recipe family,
+read [method-selection](references/method-selection.md): it separates standalone `imatrix` from GPTQ's weighted
+scale option and gives observable triggers, useful comparisons, cost trade-offs and reasons to stop exploring a
+branch. Use the relevant card for implementation details. Keep a brief record of promising families tried or
+deferred, so that an untested family is not silently treated as ineffective.
 
 {{PHENOMENA_HEADING}}
 
@@ -29,6 +33,8 @@ your measurement. This is a catalogue of what can be tried, in no order.
 
 ## Other pages
 
+- [method-selection](references/method-selection.md) -- when to try each offered method, what it can improve,
+  what it cannot guarantee, which comparison isolates it, and which unavailable algorithms require a different scope.
 - [capability](references/capability.md) -- which Quark step implements each card, every setting of every step
   with Quark's default for this model, what `qda plan` fixes and why, and what Quark has that this search leaves out.
 - [stacking](references/stacking.md) -- which steps combine, in which order, and what each order means.

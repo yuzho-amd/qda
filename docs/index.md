@@ -52,4 +52,5 @@ search-config
 formats
 checkpoint-tools
 troubleshooting
+quark/README.zh-CN
 ```

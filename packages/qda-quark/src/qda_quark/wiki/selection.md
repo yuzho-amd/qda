@@ -1,6 +1,7 @@
 # selection
 
 How the baseline (candidate 0) of a Quark search is chosen, and how candidates are compared with it.
+Choosing an algorithm family is covered separately in [method-selection](method-selection.md).
 
 ## Baseline: an AMD-published Quark checkpoint if one qualifies
 

@@ -2,6 +2,9 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .ruff_cache/
+# Editor temporary files
+*.swp
+*.swo
 *.egg-info/
 .venv/
 build/

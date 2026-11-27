@@ -24,6 +24,9 @@ naming the wheel. None of the fixes adds an algorithm of another library.
 
 ## Limits that remain (not bugs of a recipe `qda plan` admits)
 
+- GPTQ's `importance_weighting` skips fused expert weights with three dimensions in this version
+  (`weighted_scales_skip_reason`), retaining min/max with a warning. A packed MoE off/on comparison does not
+  measure weighted scales on routed experts; verify a per-expert path or an installed fix before interpreting it.
 - The second QuaRot rotation (R2) cannot be absorbed: an elementwise output gate sits between the value and the
   output projection of full attention, and linear-attention blocks have no such pair. Only R1 is offered.
 - The compiled fake-quantize kernel can reuse a graph specialised for another axis when one process quantizes with

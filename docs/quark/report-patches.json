@@ -1,0 +1,45 @@
+{
+  "report": "1126_commit_src/run-1126b/REPORT.zh-CN.md",
+  "base_commit": "dc39a02bfd87bb2790e34001708d54ce9131e076",
+  "report_commit": "146b162bf96a92fbd70e556150a671e7b77aee56",
+  "verification_date": "2026-11-27",
+  "verification_method": "Apply patches 0001-0008 to base_commit using a temporary Git index; compare the complete resulting tree with report_commit.",
+  "reconstructed_tree": "e2223e1cc6b9102c4dde29e1d5ba9520f8f6b067",
+  "report_commit_tree": "e2223e1cc6b9102c4dde29e1d5ba9520f8f6b067",
+  "trees_equal": true,
+  "patch_sha256_matches_bundle": true,
+  "patches": [
+    {
+      "patch": "0001-qda-rocm-vllm-and-quark-backend.patch",
+      "sha256": "685d22312e4a55ee047145240ba90616512450efee1272dfdeb6623d400033c1"
+    },
+    {
+      "patch": "0002-35b-native-quark-fixes.patch",
+      "sha256": "8e1d9c566dc17ef5c8be27152ee3b09232c210e163c6871b91ad19215d7a2bf0"
+    },
+    {
+      "patch": "0003-no-mixed-precision.patch",
+      "sha256": "936fd4e232519c9fe52559851e4089a83ae8f75aae38bc9327647b99dca42660"
+    },
+    {
+      "patch": "0004-quark-provenance.patch",
+      "sha256": "c8dd089dec9c06aae2edeee55428e70dfc63c7f91d9368e087be7cb7c91f48b4"
+    },
+    {
+      "patch": "0005-build-receipt-quark.patch",
+      "sha256": "554c30734cd13d936b6222f7360295f61de1faa6be37299afdf2c4163ea34309"
+    },
+    {
+      "patch": "0006-review3-knowledge-baseline-guards.patch",
+      "sha256": "4128ddefe32a2649f3358f77ac11414228a8fc7780b22d99c45419bf8727923b"
+    },
+    {
+      "patch": "0007-provenance-no-handin.patch",
+      "sha256": "60e167aa8926e6953eb56b22dd7ef814ad4e28094f4068a6b2c8fc4767ae3ccb"
+    },
+    {
+      "patch": "0008-packed-experts.patch",
+      "sha256": "637744afb51165035473fb3c033430430354471558f2e96b1e65b6016cb0ae05"
+    }
+  ]
+}

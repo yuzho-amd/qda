@@ -1,0 +1,38 @@
+Validation of method-selection documentation
+
+Existing wiki suite, in qda-quark with GPUs hidden:
+docker exec -e HIP_VISIBLE_DEVICES= -e CUDA_VISIBLE_DEVICES= -e ROCR_VISIBLE_DEVICES= -w /mnt/dcgpuval/yuzho/1123_qda/1126_commit_src/qda qda-quark /mnt/nvme1/yuzho/qda_quark_work/venv-1126b/bin/python -m pytest packages/qda-quark/tests/test_wiki.py -q
+
+Result: 57 passed, 14 warnings in 9.07s.
+Warnings are torch.jit.script_method deprecations.
+
+The suite validates installed-skill completeness, rendered index size, Markdown links,
+card fields, offered methods and Quark settings, and absence of model results in skill pages.
+No quantization, model inference, or GPU performance experiment was run.
+
+Generated skill validation:
+{
+  "generated_skill": "/mnt/nvme1/yuzho/qda_quark_work/method-selection-skill-wkpin8br/quant-methods",
+  "entry_bytes": 10421,
+  "entry_lines": 75,
+  "local_links_checked": 100,
+  "guide_sha256": "4aded65a8e9eeaa3073f84d9b574b4895c7af8eb995dc32a47918568884acfa9",
+  "quick_validate": "Skill is valid!",
+  "offered_methods": {
+    "rtn": "ok",
+    "rotation": "ok",
+    "autosmoothquant": "ok",
+    "awq": "ok",
+    "imatrix": "ok",
+    "imatrix_apply": "companion",
+    "gptq": "ok",
+    "gptaq": "ok"
+  }
+}
+
+Repository preparation (2026-11-27):
+The audit and this validation record are also stored under docs/quark/ in the QDA repo.
+These are the results of the preceding documentation validation, not a new search.
+Report QDA patches 0001-0008 were reconstructed using a temporary Git index.
+The reconstructed tree exactly matches commit 146b162 (see report-patches.json).
+Vim swap files are preserved locally and ignored by .gitignore.
