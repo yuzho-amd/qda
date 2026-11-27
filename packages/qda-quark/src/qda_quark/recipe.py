@@ -304,6 +304,15 @@ def resolve(name: str, ignore: list[str], formats: dict[str, str], default: str)
     return default
 
 
+def _names_source(node: Any, key: str) -> bool:
+    """Whether a calibration source tree names the source ``key`` anywhere (a mix's parts included)."""
+    if isinstance(node, dict):
+        return key in node or any(_names_source(v, key) for v in node.values())
+    if isinstance(node, list):
+        return any(_names_source(v, key) for v in node)
+    return False
+
+
 def plan(recipe: Recipe, modules: list[Module] | None = None, *, no_mixed_precision: bool = False) -> Plan:
     """Resolve and check a recipe on the CPU. Raises :class:`Refused` with every reason.
 
@@ -445,6 +454,11 @@ def plan(recipe: Recipe, modules: list[Module] | None = None, *, no_mixed_precis
     steps = resolve_steps(recipe, mtype, hidden_size(mdir), modules, formats, errors, warnings)
     if steps and recipe.calib is None:
         errors.append("calib: the steps calibrate on data; name a calib source (calib: {file: {path: ...}})")
+    if recipe.calib is not None and _names_source(recipe.calib, "vlm"):
+        errors.append(
+            "calib: `vlm` (image-text rows) is not supported by this backend: Quark's calibration forward takes "
+            "token ids only, so the images would be dropped; use text sources"
+        )
     if not any(f is not None for f in formats.values()):
         errors.append("nothing is quantized")
 

@@ -100,6 +100,21 @@ calib:
 - Every part of a `mix` needs the same `seqlen`: samples must have equal length. Keep `chunks: false`.
 - A row cut at `seqlen` loses its end. To calibrate on whole long traces, raise `seqlen` for every part.
 
+Every source takes `samples`, `seqlen` and `seed` (and `chunks`, kept false). The sources a recipe can name:
+
+| source | fields | use |
+|---|---|---|
+| `file` | `path` | a JSONL of `messages` or rendered `text` rows |
+| `mix` | `parts`: file parts `{path, weight}` (mixed as rows; with `rows`, `heldout`, `ngram`, `out`) or source parts `{<source>: settings, weight}` (mixed as samples, as in the example above; with `mix_seed`) | one mix holds file parts or source parts, not both |
+| `selfgen` | `prompts`, `n`, `max_tokens`, `gen_seed`, `render` (`text` / `messages`), `chat_template_kwargs`, `sampling`, `gpu_memory_utilization` | the original model's own answers, generated as the build's first stage and cached per model and settings |
+| `slice` | `pool` (a directory of `<name>.jsonl`), `names` (one name or `{name: weight}`), `mix_seed` | named slices of a calibration pool, recorded with their file digests |
+| `hf` | `dataset`, `revision`, `subset`, `split`, `column`, `rows` | rows of a Hugging Face dataset read from its files in `HF_HOME`; a build without network needs them downloaded already |
+| `corpus` | one corpus key with its settings (e.g. `{file: {path: prompts.jsonl}}`) | the calibration rows a corpus plugin reserves |
+
+`vlm` (image-text rows) is refused by `qda plan` on this backend: Quark's calibration forward here takes token ids
+only, so image rows would be calibrated without their images. Every row of every source is filtered against the
+run's reference prompts (`build.json`: `calibration.contamination`).
+
 ## What a build writes
 
 `resolved.yaml` (every setting after defaults), `build.json` (steps, calibration sample count and hash, stored and

@@ -139,6 +139,9 @@ def test_plan_moe_experts_default_symmetric(tmp_path: Path) -> None:
         # the judge's row rule: one group per checkpoint, one symmetry for dense and one for experts
         ({"formats": {"*.mlp.experts.*": "w4a16-sym-g64"}}, "one checkpoint takes one group"),
         ({"formats": {"*.self_attn.*": "w4a16-sym-g128"}}, "dense modules mix symmetries"),
+        # image rows: Quark's calibration forward here takes token ids only
+        ({"steps": [{"gptq": {}}], "calib": {"vlm": {}}}, "vlm"),
+        ({"steps": [{"gptq": {}}], "calib": {"mix": {"parts": [{"vlm": {}, "weight": 1}, {"file": {"path": "x"}, "weight": 1}]}}}, "vlm"),
     ],
 )
 def test_plan_refuses(tmp_path: Path, raw: dict, why: str) -> None:

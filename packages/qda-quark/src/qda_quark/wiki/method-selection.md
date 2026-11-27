@@ -106,6 +106,12 @@ to identity feedback, which is effectively nearest rounding on its chosen scales
   solver changes them; its group-error safeguard does not guarantee the final solve or model output improves.
 - Treat `block_size` primarily as an execution/workspace knob for GPTQ, not a new quantization mechanism.
   Floating-point update order can still change outputs; do not claim byte equivalence without checking it.
+- `inside_layer_modules` sets which Linears of a block are solved and in which order: each pattern is solved on
+  inputs that already contain the quantization of the patterns before it, and costs one replay of the block.
+  Consider regrouping (for example solving q/k/v together, or the expert gate/up before down) when you want later
+  modules to see, or not to see, earlier modules' rounding, or when replays dominate build time; merged patterns
+  are solved on the same inputs. Keep the default order when isolating any other knob, and keep every quantized
+  Linear covered: a module left out is rounded to nearest.
 
 **IW coverage on routed experts:** the installed Quark (`580b305062f` with the fixes in quark-bugs) applies the
 weighted fit to packed experts too: each expert's group scales are searched with its own diag(H), as on a
@@ -164,7 +170,17 @@ can fit a few tokens. Extra searches and per-expert expansion can dominate build
 builds, compare `rotation -> solver` with `rotation -> autosmoothquant -> solver`; reverse order is a separate
 experiment because norm-folded scales cancel. Check that the scaling map hits the diagnosed modules and preserves
 all readers of a norm. Try MAE rather than MSE if a few output residuals dominate the search; RMSE has the same
-candidate ranking as MSE. Stop a branch whose selected scales are near identity or whose final model-level gain
+candidate ranking as MSE.
+
+**Which `scaling_layers` to try:** Quark's preset smooths only the MLP (routed experts: up -> down). The other folds
+`qda plan` admits (capability.md lists them) address other places: `input_layernorm -> q/k/v` (with
+`module2inspect: self_attn`) and `input_layernorm -> in_proj_qkv/z/a/b` (with `module2inspect: linear_attn`) for
+salient residual channels entering the mixers; `v_proj -> o_proj` for value-channel outliers, with no inspected
+module needed; `post_attention_layernorm` -> every reader (experts, shared expert, router, with
+`module2inspect: mlp`) for the MoE input. Add one group at a time so each can be attributed. A group with
+`module2inspect` on an attention or linear-attention block feeds every calibration sample through that block at
+once: with many long samples it runs out of memory or its fused kernels fail to launch, so give such a recipe far
+fewer or shorter samples than the solver after it would use (calibration samples are shared by every step). Stop a branch whose selected scales are near identity or whose final model-level gain
 does not justify the extra build work. A default-preset result says nothing about untested legal maps.
 
 Code: `algorithm/awq/auto_smooth.py`, `_search_best_scale` and `_compute_best_scale`;
@@ -217,12 +233,31 @@ mechanisms to the asymmetric objective alone. Start from the admitted default `a
 zero and a stronger value. Zero removes the asymmetric correction in the algorithm, but implementation and
 floating-point paths need not be byte-identical to GPTQ. Neither the discrete quantization nor the code guarantees
 that `alpha: 1` minimizes calibration loss or model-output distance. Hold `block_size` fixed for objective
-comparisons, because it can change the correction. Defer this branch if upstream drift is small or its full build
-cannot finish inside the remaining budget.
+comparisons, because it can change the correction. `damp_percent`, `desc_act` and `inside_layer_modules` act as
+for GPTQ. Defer this branch if upstream drift is small or its full build cannot finish inside the remaining budget.
 
 Code: `algorithm/gptaq/gptaq.py`, `add_batch_quantized`, `add_batch_nonquantized`, `quantize` and
 `GptaqProcessor._collect_statistics`.
 Details: [grid-gptaq](methods/grid-gptaq.md).
+
+## Calibration choices
+
+Every calibrated step reads the same samples, so the calibration set is a lever for every family; change it
+separately from the method so either change can be attributed. Details: [calibration](calibration.md), and the
+sources and their fields in [recipes](recipes.md).
+
+- **Source and domain:** try text in the served format (the model's chat template, with its thinking segments when
+  the model thinks) when the default chat/multilingual file under-represents what is served; `selfgen` makes the
+  original model write it from your own prompts as the build's first stage. Keep part of the general text in a
+  mix when general and multilingual behaviour also matter, and read the result on text the source model did not
+  write as well.
+- **Token budget:** raise `samples` or `seqlen` when a module's statistic is under-determined (routed experts with
+  few tokens, small eigenvalues of H, a large calibration repeat noise). Build time and memory grow with the token
+  count, and per-expert coverage depends on the domain mix more than on the total.
+- **Sample length:** raise `seqlen` when long traces are cut before their conclusion or when sample-initial
+  positions dominate statistics; every part of a mix needs the same `seqlen`.
+- **Order and redraws:** `seed` reorders or redraws samples; two builds that differ only in it measure the
+  calibration repeat noise, which a small difference between two recipes must exceed to count.
 
 ## Format, precision and measurement choices
 
@@ -240,7 +275,7 @@ Details: [grid-gptaq](methods/grid-gptaq.md).
   is a warning about rank, not a universal failure threshold: repeated or correlated tokens may still provide
   little information above that count. Improve relevant domain coverage before indiscriminately increasing
   sample length or damping. Packed status (`build.json`: `packed_experts`) is an execution choice: the same
-arithmetic per expert in another floating-point order.
+  arithmetic per expert in another floating-point order.
 - **Serving scales:** this is a correctness condition, not a selectable algorithm. Ensure codes were chosen
   against the dtype/grid actually served. A post-export scale cast is not a replacement for rounding scales
   before the solve. Compare reconstructed weights to the runtime conversion before interpreting method gains.
