@@ -82,7 +82,10 @@ lie between).
 | `qronos`, `svdquant`, `local_hessian` | deferred by the method sheet of this search |
 | `autoround`, `blockwise_tuning`, `blockwise_joint_tuning`, distillation | excluded: they tune the quantized model |
 | `smooth` (SmoothQuant), `osscar`, `twobitscalar` | not for weight-only 4-bit: activation quantization, pruning, 2-bit |
-| per-group weight observers other than min/max (MSE, percentile, histogram) | Quark's config refuses them for per-group weights; the weighted search is the alternative |
+| weight observers other than min/max (MSE, percentile and histogram observers are per-tensor or per-channel; `PerBlock2DMinMaxObserver` and the MX observers are other layouts) | Quark has no error-minimising per-group observer for this format; the weighted search is the alternative |
+| `LearnedAffineObserver`, LSQ, TQT (`QATSpec`, `qad_trainer`) | excluded: they train the quantization parameters |
+| `layer_importance_depth_pruning` | excluded: removes layers, not a quantization |
+| `quark.torch.extensions.brevitas` (GPFQ, GPFA2Q, its own GPTQ, bias correction) | not used: a separate Brevitas backend, not the `ModelQuantizer` flow this search builds with |
 | `imatrix_apply` with a prepared importance file (for example all ones: an unweighted least-squares scale for round-to-nearest) | not offered: `imatrix_apply` runs only as the companion of `imatrix` here |
 | `importance_weighting` in GPTAQ | Quark's GPTAQ has no such field |
 | `scale_type`, `round_method`, `zero_point_type` of the weight spec | `scale_type: float` is kept (the model dtype); `round_method` has no effect on this path; a float zero point is not servable |

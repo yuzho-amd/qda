@@ -440,6 +440,10 @@ def _quark_receipt_facts(enabled: bool) -> str:
         "\ncode, only Quark methods and their config fields. The outputs of `qsched` jobs (including any weights"
         "\nyou change yourself) match no build's record, and a build whose `model` is one of your checkpoints has a"
         "\nnon-original source: they are scored but cannot win."
+        "\nA build's checkpoint stays in the judge's custody: its `out` directory looks empty from your shell, while"
+        "\n`kl`, `gencheck`, `bpw` and `handin` of that directory read it; the job log's last line names a private path."
+        "\nWrite `out` and the calibration paths absolute: a relative `out` resolves against your working directory and"
+        "\nrelative calibration paths beside the recipe file."
     )
 
 

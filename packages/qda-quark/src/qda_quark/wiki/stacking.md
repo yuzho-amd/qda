@@ -7,7 +7,7 @@ calibration, freeze and export. `qda plan` checks the list; these are its rules 
 
 | step | kind | writes the codes | needs calibration data |
 |---|---|---|---|
-| `rotation` | transform (changes the basis of the float model) | no | no |
+| `rotation` | transform (changes the basis of the float model) | no | no (but `qda plan` asks for a `calib` source whenever a recipe has steps) |
 | `autosmoothquant` | smoothing (moves scale between a producer and its consumers) | no | yes |
 | `awq` | smoothing, clip search and rounding | yes | yes |
 | `imatrix` + `imatrix_apply` | weighted group scales, then round-to-nearest | yes (round-to-nearest at the end) | yes |

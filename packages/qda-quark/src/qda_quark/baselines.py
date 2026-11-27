@@ -97,6 +97,17 @@ def discover(model: Path, *, original: str | None = None, group: int = 128) -> d
     return report
 
 
+def serving_patterns(model: Path) -> list[str]:
+    """The top-level files of a published checkpoint that serving needs: weights, their index, its config, and
+    every non-weight file the original model ships at its top level (by name)."""
+    own = sorted(
+        f.name
+        for f in model.iterdir()
+        if f.is_file() and not f.name.endswith(".safetensors") and f.name != "model.safetensors.index.json"
+    )
+    return ["*.safetensors", "*.safetensors.index.json", "config.json", *[n for n in own if n != "config.json"]]
+
+
 def install_candidate0(
     model: Path, out: Path, *, original: str | None, group: int, budget: float | None
 ) -> dict:
@@ -120,9 +131,11 @@ def install_candidate0(
             row["repo"],
             revision=row["revision"],
             local_dir=stage,
-            # the serving files at the top level only: a release also carries evaluation results and scripts in
-            # subdirectories, which are not part of the checkpoint and would fail the file check
-            allow_patterns=["*.json", "*.safetensors", "*.jinja", "*.txt", "*.model"],
+            # the serving files at the top level only: the weights, their index and config, and the files the
+            # original itself ships (tokenizer, chat template, generation and processor configs). A release also
+            # carries evaluation results (e.g. a top-level `ppl_wikitext2.json`) and scripts, which are not part of
+            # the checkpoint: fetched, they would fail the file check before the checks that matter
+            allow_patterns=serving_patterns(model),
             ignore_patterns=["*/*"],
         )
         shutil.rmtree(stage / ".cache", ignore_errors=True)

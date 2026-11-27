@@ -109,3 +109,22 @@ def test_download_pins_revision_and_records_actual_admission(tmp_path, monkeypat
     else:
         assert "exceeds budget" in result["rejected"][0]["reason"]
         assert "fallback_reason" in result
+
+
+def test_download_takes_the_serving_files_not_the_releases_evaluation_files(tmp_path):
+    """A release's top-level evaluation json (`ppl_wikitext2.json`) is not fetched: only the weights, their index, the
+    config and the files the original ships by name, so the file check judges the checkpoint, not its reports."""
+    import fnmatch
+
+    model = tmp_path / "orig"
+    model.mkdir()
+    for name in ("config.json", "tokenizer.json", "tokenizer_config.json", "chat_template.jinja",
+                 "generation_config.json", "model-00001-of-00002.safetensors", "model.safetensors.index.json"):
+        (model / name).write_text("x")
+    patterns = baselines.serving_patterns(model)
+    take = lambda f: any(fnmatch.fnmatch(f, p) for p in patterns)  # noqa: E731
+    for f in ("model.safetensors", "model-00001-of-00004.safetensors", "model.safetensors.index.json", "config.json",
+              "tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "generation_config.json"):
+        assert take(f), f
+    for f in ("ppl_wikitext2.json", "results_gsm8k.json", "README.md", "quantize.py"):
+        assert not take(f), f

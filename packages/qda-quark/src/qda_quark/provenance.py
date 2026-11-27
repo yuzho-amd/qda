@@ -65,16 +65,26 @@ def build_jobs(run: Path) -> list[dict[str, Any]]:
             for line in log.read_text(errors="replace").splitlines():
                 if line.startswith("[qda-quark] outputs "):
                     outputs.append(json.loads(line[len("[qda-quark] outputs ") :]))
-        recipe = next(iter(sorted((jf.parent / "files").glob("*.yaml"))), None)
-        jobs.append(
-            {
-                "job": j,
-                "dir": jf.parent,
-                "outputs": outputs,
-                "recipe": yaml.safe_load(recipe.read_text()) if recipe else None,
-            }
-        )
+        jobs.append({"job": j, "dir": jf.parent, "outputs": outputs, **_build_recipe(jf.parent, j)})
     return jobs
+
+
+def _build_recipe(job_dir: Path, job: dict[str, Any]) -> dict[str, Any]:
+    """The recipe a build job ran, and where it was read.
+
+    A local build's recipe is snapshotted under ``jobs/<id>/files``. A receipted build (``judge.require_build_receipt``)
+    has no snapshot there: the judge keeps its copy, and the published build's ``resolved.yaml`` (every setting after
+    defaults and ``--set``), in the job's ``build_private`` directory. The published ``resolved.yaml`` is preferred."""
+    private = Path(job["build_private"]) if job.get("build_private") else None
+    candidates = []
+    if private is not None:
+        candidates.append(private / "published" / "resolved.yaml")
+        candidates += sorted(p for p in private.glob("*.yaml"))
+    candidates += sorted((job_dir / "files").glob("*.yaml"))
+    for path in candidates:
+        if path.is_file():
+            return {"recipe": yaml.safe_load(path.read_text()), "recipe_path": str(path)}
+    return {"recipe": None, "recipe_path": None}
 
 
 def _steps(recipe: dict | None) -> list[str]:
@@ -103,6 +113,8 @@ def check_checkpoint(d: Path, jobs: list[dict], qda_cmd: list[str], need_no_mixe
         res["violations"].append(f"job {j['id']} did not run the run's qda build command: {argv[:4]}")
     if j.get("state") != "done" or j.get("rc") not in (0, None):
         res["violations"].append(f"job {j['id']} state {j.get('state')} rc {j.get('rc')}")
+    if match.get("recipe") is None:
+        res["violations"].append(f"job {j['id']}: no recipe found to check its steps (no snapshot, no receipt copy)")
     bad = [s for s in _steps(match["recipe"]) if s not in QUARK_STEPS]
     if bad:
         res["violations"].append(f"recipe steps outside Quark's methods: {bad}")
@@ -121,6 +133,7 @@ def check_checkpoint(d: Path, jobs: list[dict], qda_cmd: list[str], need_no_mixe
         res["violations"].append(f"config.json quant_method={q.get('quant_method')!r}")
     res.update(
         steps=_steps(match["recipe"]),
+        recipe=match.get("recipe_path"),
         quark=(b.get("versions") or {}).get("amd-quark"),
         no_mixed_precision=b.get("no_mixed_precision"),
     )

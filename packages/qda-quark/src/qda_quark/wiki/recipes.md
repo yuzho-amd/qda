@@ -1,9 +1,12 @@
 # recipes
 
 `qda plan RECIPE.yaml` resolves and prices a recipe on the CPU; `qda build RECIPE.yaml` runs it as a GPU job. The
-model is the original float checkpoint; the output is a native Quark W4A16 checkpoint. In a search, `qda build` runs a copy of the
-recipe from your working directory: relative paths resolve there. Run directly (`qda-quark build FILE`), they
-resolve beside the recipe file. An absolute `out` is unambiguous.
+model is the original float checkpoint; the output is a native Quark W4A16 checkpoint. Write absolute paths for `out` and
+every calibration file: where a relative path resolves depends on how the build runs. In a search with build receipts
+(TASK.md: "Build-receipt policy: enabled") `out` resolves against your working directory, while the calibration and
+`selfgen` paths resolve beside the recipe file; in a search without receipts both resolve against your working
+directory; run directly (`qda-quark build FILE`), both resolve beside the recipe file. With receipts the checkpoint stays
+in the judge's custody: `out` is where `kl`, `gencheck`, `bpw` and `handin` find it, and it looks empty from your shell.
 
 ## A solver recipe
 

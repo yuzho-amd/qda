@@ -185,3 +185,41 @@ def test_no_hand_in_keeps_candidate_0_and_is_reported(tmp_path):
     )
     final = pv.audit(run)["final"]
     assert final["dir"] == "/b0" and "baseline" in final["note"]
+
+
+def _to_receipted(run: Path, steps) -> Path:
+    """The layout of a receipted build: no `files/` snapshot; the judge's recipe copy and the published
+    `resolved.yaml` live in the job's `build_private` directory."""
+    import shutil
+
+    job = run / "jobs" / "0001-a"
+    shutil.rmtree(job / "files", ignore_errors=True)
+    private = run / "judge" / "builds" / "tmpx"
+    (private / "published").mkdir(parents=True, exist_ok=True)
+    (private / "a.yaml").write_text(yaml.safe_dump({"steps": [{"gptq": {}}]}))
+    (private / "published" / "resolved.yaml").write_text(yaml.safe_dump({"steps": steps}))
+    j = json.loads((job / "job.json").read_text())
+    j["build_private"] = str(private)
+    (job / "job.json").write_text(json.dumps(j))
+    return private
+
+
+def test_a_receipted_builds_steps_are_read_from_its_published_resolved_recipe(tmp_path):
+    ckpt = _ckpt(tmp_path / "ckpt")
+    run = _run(tmp_path, ckpt)
+    private = _to_receipted(run, [{"rotation": {}}, {"gptq": {}}])
+    r = pv.audit(run)
+    assert not r["violations"], r["violations"]
+    assert r["final"]["steps"] == ["rotation", "gptq"]
+    assert r["final"]["recipe"] == str(private / "published" / "resolved.yaml")
+    _to_receipted(run, [{"rotation": {}}, {"scale_kd": {}}])  # a step that is no Quark method
+    assert any("outside Quark" in v for v in pv.audit(run)["violations"])
+
+
+def test_a_build_without_any_recipe_copy_is_a_violation(tmp_path):
+    ckpt = _ckpt(tmp_path / "ckpt")
+    run = _run(tmp_path, ckpt)
+    import shutil
+
+    shutil.rmtree(run / "jobs" / "0001-a" / "files")
+    assert any("no recipe found" in v for v in pv.audit(run)["violations"])

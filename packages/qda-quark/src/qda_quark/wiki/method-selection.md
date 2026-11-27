@@ -107,10 +107,10 @@ to identity feedback, which is effectively nearest rounding on its chosen scales
 - Treat `block_size` primarily as an execution/workspace knob for GPTQ, not a new quantization mechanism.
   Floating-point update order can still change outputs; do not claim byte equivalence without checking it.
 
-**Version-specific IW coverage:** in Quark `580b305062f` with the reviewed fixes, `weighted_scales_skip_reason`
-returns a reason for fused expert weights with three dimensions. Such a packed build can have IW enabled in the
-recipe while routed experts still use min/max. Check the implementation and warnings before interpreting an
-off/on comparison; a per-expert recipe applies the weighted fit. Do not assume the flag proves expert coverage.
+**IW coverage on routed experts:** the installed Quark (`580b305062f` with the fixes in quark-bugs) applies the
+weighted fit to packed experts too: each expert's group scales are searched with its own diag(H), as on a
+per-expert Linear. Earlier Quark builds kept min/max for packed experts (`weighted_scales_skip_reason`, a log
+warning only), so a packed off/on comparison made with such a build measured the dense modules alone.
 
 Code: `algorithm/gptq/gptq.py`, `GPTQ.quantize`, `weighted_scales_skip_reason` and
 `_compute_hinv_cholesky_factor`; `algorithm/common.py`, `BaseHessianProcessor.apply`.
@@ -128,8 +128,10 @@ complete compatible map, and no online operator or extra checkpoint branch is ne
 
 **Limitations:** stored-dtype rounding introduces a transformation floor; router top-k choices near ties can
 change before weight quantization. Mixing need not lower every group's range or the model's output distance.
-Verify all readers/writers, including vision paths if used. In this backend, rotation makes a MoE build use the
-per-expert path and adds float64 matrix products, so budget from a comparable build rather than packed GPTQ.
+Verify all readers/writers, including vision paths if used. In this backend, rotation followed by `gptq` or
+`gptaq` keeps a MoE build packed (the packed banks and the router are rotated through equivalent 2D views); with
+`autosmoothquant`, `awq`, `imatrix` or round-to-nearest after it the experts are solved one at a time, so budget
+from a comparable build.
 
 **Experiment and stop rule:** inspect transformation-only drift and routing changes as well as the final
 solver build. A smaller power-of-two `rotation_size` that divides the hidden width is a block-diagonal transform:
@@ -237,7 +239,8 @@ Details: [grid-gptaq](methods/grid-gptaq.md).
 - **MoE statistics:** inspect routed-token coverage for all calibrated methods. Token count below input width
   is a warning about rank, not a universal failure threshold: repeated or correlated tokens may still provide
   little information above that count. Improve relevant domain coverage before indiscriminately increasing
-  sample length or damping. Packed status is an execution choice; verify method coverage for the exact version.
+  sample length or damping. Packed status (`build.json`: `packed_experts`) is an execution choice: the same
+arithmetic per expert in another floating-point order.
 - **Serving scales:** this is a correctness condition, not a selectable algorithm. Ensure codes were chosen
   against the dtype/grid actually served. A post-export scale cast is not a replacement for rounding scales
   before the solve. Compare reconstructed weights to the runtime conversion before interpreting method gains.

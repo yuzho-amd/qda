@@ -21,23 +21,41 @@
 仓库中的源码已经应用这些补丁，使用本仓库时无需再次 `git apply`。
 
 原始报告位于本工作区的 `1126_commit_src/run-1126b/REPORT.zh-CN.md`，补丁包位于
-`1126_commit_src/patches/qda/`。这些路径是来源记录；本仓库中的源码与以下方法指导可独立进行 Git 管理。
+`1126_commit_src/patches/delete/qda/`（已归档，代码以本仓库为准）。这些路径是来源记录；本仓库中的源码与以下方法指导可独立进行 Git 管理。
 
 ## Quark 依赖与执行边界
 
-报告使用 AMD Quark `580b305062f98c77beb1899f1ce828274c378d48` 加
-`quark/0001-quark-w4a16-algorithm-fixes.patch` 和
-`quark/0002-quark-w4a16-review3-fixes.patch` 构建的 wheel，版本为
-`0.15+580b305062f`。报告 wheel 的 SHA256 为
-`f5dc7fc7e86d0d0bfbd44a821d57348bbeef3644e98f75b6a1b933edb7115e4c`。
-这些 Quark 改动属于另一个源码仓库，安装未打补丁的 Quark 不能复现报告环境。
+1126b 报告使用 AMD Quark `580b305062f98c77beb1899f1ce828274c378d48` 加
+`quark/0001-quark-w4a16-algorithm-fixes.patch` 和 `quark/0002-quark-w4a16-review3-fixes.patch`
+构建的 wheel（版本 `0.15+580b305062f`，SHA256 `f5dc7fc7e86d0d0bfbd44a821d57348bbeef3644e98f75b6a1b933edb7115e4c`）。
+当前 `main` 需要再加两个 Quark 补丁。Quark 源码在 `1126_commit_src/Quark` 的分支 `user/yuzho/qda`（`580b305062f` 上依次提交 quark/0001–0004），补丁文件和验证已归档到 `1126_commit_src/patches/delete/quark/`：
 
-该版本仅在 MoE recipe 的 steps 全部属于 `gptq`/`gptaq` 时自动启用 packed 专家。
-包含 R1、AutoSmoothQuant、AWQ、Imatrix 的 recipe 与 RTN 使用逐专家路径。
-旧 Quark 的 packed GPTQ 会跳过 routed experts 的 `importance_weighting`；相关限制已写入方法指导。
+| Quark 补丁 | 内容 |
+|---|---|
+| `0003-quark-rotation-packed-experts.patch` | `QUARK_FUSED_MOE_ALGO=1` 时允许 `rotation` 位于 gptq/gptaq/qronos 之前；R1 通过等价 2D 视图旋转 packed 专家组和 router；GPTQ `importance_weighting` 对 packed 专家按各自 diag(H) 加权（此前静默保留 min/max） |
+| `0004-quark-pr7047-vectorize-pack4.patch` | AMD-NeuralOpt/Quark PR #7047（QUARK-2047）：`Pack_4_bits.pack` 向量化，导出逐位不变，35B 导出 1714 s → 43 s |
 
-补丁包中的 `qda/0009-packed-rotation.patch` 是报告之后的续跑改动，依赖后续
-`quark/0003` 修复。它不属于报告使用的八个 QDA 补丁，本次整理保持报告的执行版本。
+PR #7003（QUARK-1288，fused-expert Hessian 批量化）已于 2026-11-24 合入上游（`8b4eb14ee54`），是
+`580b305062f` 的祖先，源码改动已包含在基线中，无需单独打补丁。四个补丁叠加后，从 `1126_commit_src/Quark` 构建的 wheel 版本为 `0.15+b50a800be4c`（与开发副本 `0.15+41c6b5e388d` 源码 tree 相同，只有版本号不同）。安装未打补丁的 Quark 不能复现。
+
+packed 专家的范围：MoE recipe 的 steps 只含 `gptq`/`gptaq`，或 `rotation` 后接其中之一时，自动启用 packed 专家
+（`build.json`: `packed_experts`）。包含 AutoSmoothQuant、AWQ、Imatrix 的 recipe 与 RTN 使用逐专家路径。
+
+## `main` 相对报告提交的改动
+
+1126b 报告的执行版本是 `146b162`（qda/0001–0008）。`debb551` 增加方法选择指导。其后的三个提交增加：
+
+- qda/0009：`rotation` + `gptq`/`gptaq` 走 packed 专家（需要 quark/0003）；知识库与测试同步。
+- `provenance`：开启 build receipt 时，构建作业没有 `jobs/<id>/files` 快照；改为从作业的 `build_private`
+  读取 judge 的 recipe 副本和发布的 `resolved.yaml`，否则 "steps 只含 Quark 方法" 一项检查不到。找不到 recipe 视为违规。
+- `baselines`：AMD 发布版只下载权重、索引、config 与原模型同名的文件，不再取到仓库顶层的评测 json
+  （如 `ppl_wikitext2.json`），拒绝理由反映真实的准入结果。
+- TASK（Quark + build receipt）：说明受控构建的 checkpoint 留在 judge custody、`out` 目录在 agent shell 中看起来为空，
+  以及 `out` 与校准路径的相对路径解析基准不同，建议写绝对路径。
+- 知识库：`recipes.md` 改正相对路径说明；`stacking.md` 注明 rotation 本身不读数据但 `qda plan` 要求 calib；
+  `capability.md` 补齐未使用的 Quark 功能（QAT/learned observer、剪层、brevitas 扩展）并修正 observer 说明；
+  `cond-autosmoothquant.md` 记录 attention/GDN scaling group 在大批样本下的 Triton 启动失败；
+  `method-selection.md`、`quark-bugs.md` 与本文的审计汇总改为 quark/0003 修复后的行为。
 
 ## 方法选择指导
 

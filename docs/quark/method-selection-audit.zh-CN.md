@@ -65,7 +65,7 @@
 - **实际效果：** 先用 Hessian 的 diagonal 加权搜索原始 group scale，再执行完整 GPTQ 反馈。这个 diagonal 来自部分量化后的输入，和独立 Imatrix 的 float stream 不同。
 - **优点：** 复用 GPTQ 已收集的统计；兼容 R1/ASQ；无需再增加独立 collector。
 - **缺点：** scale 的局部保护只发生在反馈前，不能保证最终 solver 或全模型更好；它也没有测量独立 Imatrix。
-- **如何选择：** 同 preprocessing 和校准下对比 IW off/on。Quark 该版本 `weighted_scales_skip_reason` 对 3D fused expert weight 返回跳过原因，因此 packed build 的专家可能仍用 min/max；必须核对 warning/源码。不能根据 recipe 里一个 `true` 断言全部专家都加权了。
+- **如何选择：** 同 preprocessing 和校准下对比 IW off/on。旧版 Quark（`580b305062f` + quark/0001–0002）的 `weighted_scales_skip_reason` 对 3D fused expert weight 返回跳过原因，packed build 的专家仍用 min/max；quark/0003 修复后，每个 packed 专家按自己的 diag(H) 做加权 scale 搜索，与逐专家路径一致。比较旧结果时要先确认所用 wheel。
 - **recipe：** `gptq: {damp_percent: 0.01, importance_weighting: true}`。
 
 ### R1：改变残差通道基底
@@ -73,7 +73,7 @@
 - **针对情况：** 相同少数残差坐标在多个 reader 中持续支配 group range；需要探索 scale fitting 之外的基底变化。
 - **实际效果：** Hadamard 混合残差坐标，norm gain 与 reader/writer 的旋转一致地离线融合。完整、合法映射下理想浮点函数等价，但实际权重 dtype 的舍入会引入变化。
 - **优点：** 可以分散通道集中性；不增加推理算子或新分支；与 solver 配合。
-- **缺点：** 不保证每个 group 的 range 都减小；变换误差会影响 router tie/top-k；不完整映射破坏函数。此后端旋转包含 float64 矩阵乘，并让 MoE 走逐专家路径，可能显著延长构建。
+- **缺点：** 不保证每个 group 的 range 都减小；变换误差会影响 router tie/top-k；不完整映射破坏函数。此后端旋转包含 float64 矩阵乘；quark/0003 之后 rotation 接 gptq/gptaq 仍走 packed 路径（专家组与 router 通过等价 2D 视图旋转），接 ASQ、AWQ、Imatrix 或 RTN 时走逐专家路径。
 - **如何选择：** 默认 full hidden width 起步，对比同 solver 的无旋转版本；同时检查纯变换误差、路由和相关 vision 路径。较小 `rotation_size` 只在 block 内混合，可以单独探索成本/质量；size=1 是 norm-fold 控制。不得把 smaller block 当作全宽等价，也不得启用被固定关闭的 R2/R3/R4/random/online。
 - **组合：** 若加 ASQ，优先和 `rotation → solver` 对比 `rotation → ASQ → solver`。ASQ 在 R1 前折进 norm 的 scale 会被吸收回 reader 而抵消。
 
@@ -164,7 +164,7 @@
 2. **Rotation block：** 删除 smaller block 与 full-width 具有相同 group statistics 的说法；实际只混合当前 block，需单独测量。把“所有 group range 一定下降”改为可能改善而非保证。
 3. **格式成本：** 当前 native symmetry 两种都存 zero point；缩小 group 增加 metadata，单改 symmetry 不增加该项成本。
 4. **GPTQ block size：** 改为主要执行/工作空间选项，不承诺浮点产物严格无变化。
-5. **Packed-IW：** 在选择指导和已知限制中补充 fused expert weight 跳过 IW 的实现事实，避免把未实际覆盖专家的开关实验解释为完整方法结论。
+5. **Packed-IW：** 旧版 Quark 中 fused expert weight 会跳过 IW；quark/0003 已修复，选择指导和 quark-bugs 均已改为修复后的说明，并提示旧结果只覆盖了 dense 模块。
 
 ## 6. 后续搜索建议
 
