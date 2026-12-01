@@ -25,7 +25,99 @@ accuracy, against 96.9% for the best vendor checkpoint. Builds are fast too: on 
   <img src="docs/assets/teaser.png" alt="Accuracy over the best public recipe, GLM-5.3-Flash at NVFP4, and GPTQ build speed" width="860">
 </p>
 
+## AMD ROCm + Quark quick start
+
+Follow QDA's recipe search workflow for **Qwen3.6-35B-A3B** on **8 AMD GPUs**, using **W4A16 with mixed precision disabled** and serving native Quark checkpoints with vLLM.
+
+### 1. Set up the environment
+
+Use the current QDA checkout, the tested ROCm image below, and the latest Quark wheel compatible with the image. Have your reproduction agent adapt the container setup and validation scripts to your host.
+
+On the host, set the workspace path. It should contain `qda/`, `wheels/amd_quark-*.whl` and `models/Qwen3.6-35B-A3B/`:
+
+```bash
+export QDA_WORKSPACE=/absolute/path/to/workspace
+docker pull vllm/vllm-openai-rocm:v0.27.1  # vLLM version used in the paper
+```
+
+Have the agent start the container with `$QDA_WORKSPACE` mounted at `/workspace`, `/dev/kfd` and `/dev/dri` exposed, `--init` enabled, and sufficient shared memory. Configure a non-root user, user namespaces and unprivileged bubblewrap supporting `--bind-fd` / `--ro-bind-fd`; see [isolation settings](docs/search-config.md#isolation) and the [bwrap implementation](packages/qda-agent/src/qda_agent/isolation/bwrap.py). Install and sign in to the [search agent](docs/search.md#the-agent).
+
+Inside the container:
+
+```bash
+python3 -m venv --system-site-packages /workspace/venv
+source /workspace/venv/bin/activate
+python -m pip install --no-deps /workspace/wheels/amd_quark-*.whl
+python -m pip install \
+  -e /workspace/qda/packages/qda-quant -e /workspace/qda/packages/qda-kl \
+  -e /workspace/qda/packages/qda-agent -e /workspace/qda/packages/qda-quark
+python -m pip install \
+  hmz fla-core flash-linear-attention gguf \
+  pydantic pyyaml numpy safetensors accelerate datasets pyarrow \
+  pytest pytest-asyncio
+export QUARK_FUSED_MOE_ALGO=1
+export MODEL=/workspace/models/Qwen3.6-35B-A3B
+export RUN=/workspace/work/q36-repro  # use a fresh directory for each run
+```
+
+Before preparing the baseline, have the agent patch vLLM in this environment to load native Quark W4A16 checkpoints. References:
+
+- [Loader reference](packages/qda-quark/src/qda_quark/vllm_plugin.py): port the `QuarkConfig` mapping, dense `QuarkW4A16` scheme and MoE WNA16 weight loading with `TritonWNA16Experts` into vLLM. Use this file as an implementation reference.
+- [Quark export format](packages/qda-quark/src/qda_quark/export.py): handle `pack_method=reorder`, INT4 packing order, signs, scales and zero points correctly; preserve checkpoint files and quantized values.
+- [Numerical tests](packages/qda-quark/tests/test_native_kernel.py) and [tiny fixtures](packages/qda-quark/src/qda_quark/fixtures.py): adapt the numerical comparisons to validate the patch, then smoke-test TP1 loading and generation on tiny dense and MoE models.
+
+Disable vLLM general plugins before validation so the smoke tests exercise the patched native loader. Run `prepare` only after they pass:
+
+```bash
+export VLLM_PLUGINS=
+```
+
+Keep `VLLM_PLUGINS` empty and use the same patched vLLM and venv for preparation, search and evaluation. In a new shell, reactivate the venv and restore the exports above. Sandbox jobs do not inherit shell variables, so the job settings below also set this value explicitly.
+
+### 2. Run the search
+
+The search budget is **64 GPU·h = 8 GPUs × 8 hours**, matching the paper. Preparation and final evaluation are outside this budget.
+
+```bash
+unset HF_HUB_OFFLINE  # prepare searches the Hub for AMD releases
+qda-agent prepare --model "$MODEL" --out "$RUN" \
+  --builder quark --no-mixed-precision --cards 0,1,2,3,4,5,6,7 \
+  --budget-gpu-hours 64
+
+GUARDS=(--set isolation.level=sandbox --set 'sandbox={name: bwrap}' \
+        --set judge.require_build_receipt=true \
+        --set 'toolset.env.VLLM_PLUGINS=""' --set 'judge.job_env.VLLM_PLUGINS=""')
+qda-agent gate "$RUN/search.yaml" "${GUARDS[@]}"
+mv "$RUN/run" "$RUN/gate-run"  # after gate succeeds; search needs an empty run_dir
+qda-agent search "$RUN" "${GUARDS[@]}"  # run in tmux or another persistent terminal
+```
+
+`prepare` selects an eligible AMD Quark release as candidate 0 (the baseline), or builds a local Quark GPTQ baseline. Check `search.yaml`: no `judge.budget_bpw`, `judge.format_menu: [w4a16]`, and `--no-mixed-precision` as the last item of `toolset.qda`. The gate's `TASK.md` should confirm that build receipts are enabled. Apply the same overrides to gate and search so the judge executes agent builds through the configured Quark backend.
+
+Use the generated `TASK.md`, `quant-methods` skill and repository [Quark method guide](packages/qda-quark/src/qda_quark/wiki/method-selection.md) for method choices. Keep code and dependencies fixed, reserve all 8 GPUs exclusively, and monitor with `qda-agent status "$RUN/run"`. Set `judge.max_run_bytes` / `judge.min_free_bytes` for your available disk space. To stop early, send SIGTERM to the search main process so it can finalize `FINAL.json`.
+
+### 3. Evaluate the result
+
+After the search, compare the baseline and selected checkpoints on held-out KL (it uses prompts separate from the search-time KL set):
+
+```bash
+qda eval "$RUN/run"
+```
+
+Read the candidate 0 / winner KL comparison; `FINAL.json` records the selected checkpoint path. Keep the checkpoint, recipe, calibration data and environment records. If the run falls back to candidate 0, report that outcome; evaluation scores only candidate 0 in this case.
+
+**Optional: full benchmarks.** Install the extra evaluation dependencies and compare the checkpoints using the repository's `full` preset:
+
+```bash
+python -m pip install 'lm-eval[ifeval,math]' absl-py emoji syllapy
+qda eval "$RUN/run" --suite full
+```
+
+See [benchmark settings](docs/verify.md#4-benchmarks).
+
 ## Install
+
+For the AMD ROCm + Quark reproduction workflow, see [AMD ROCm + Quark quick start](#amd-rocm--quark-quick-start) above.
 
 You need Linux, an NVIDIA GPU and [uv](https://docs.astral.sh/uv/) (see the [driver and disk requirements](docs/install.md#requirements)):
 
