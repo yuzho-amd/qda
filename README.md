@@ -62,7 +62,7 @@ export RUN=/workspace/work/q36-repro  # use a fresh directory for each run
 
 Before preparing the baseline, have the agent patch vLLM in this environment to load native Quark W4A16 checkpoints. References:
 
-- [Loader reference](packages/qda-quark/src/qda_quark/vllm_plugin.py): port the `QuarkConfig` mapping, dense `QuarkW4A16` scheme and MoE WNA16 weight loading with `TritonWNA16Experts` into vLLM. Use this file as an implementation reference.
+- [Loader reference](packages/qda-quark/src/qda_quark/vllm_plugin.py): port the `QuarkConfig` mapping, dense `QuarkW4A16` scheme and MoE WNA16 weight loading with `TritonWNA16Experts` into vLLM. Use this file as an implementation reference. Relabel the routed experts on the parameter's device (the GPU), as its MoE loader does: on the CPU, the ~30k expert tensors stall each load for tens of minutes once builds and KL engines share the host.
 - [Quark export format](packages/qda-quark/src/qda_quark/export.py): handle `pack_method=reorder`, INT4 packing order, signs, scales and zero points correctly; preserve checkpoint files and quantized values.
 - [Numerical tests](packages/qda-quark/tests/test_native_kernel.py) and [tiny fixtures](packages/qda-quark/src/qda_quark/fixtures.py): adapt the numerical comparisons to validate the patch, then smoke-test TP1 loading and generation on tiny dense and MoE models.
 
@@ -92,7 +92,7 @@ mv "$RUN/run" "$RUN/gate-run"  # after gate succeeds; search needs an empty run_
 qda-agent search "$RUN" "${GUARDS[@]}"  # run in tmux or another persistent terminal
 ```
 
-`prepare` selects an eligible AMD Quark release as candidate 0 (the baseline), or builds a local Quark GPTQ baseline. Check `search.yaml`: no `judge.budget_bpw`, `judge.format_menu: [w4a16]`, and `--no-mixed-precision` as the last item of `toolset.qda`. The gate's `TASK.md` should confirm that build receipts are enabled. Apply the same overrides to gate and search so the judge executes agent builds through the configured Quark backend.
+`prepare` selects an eligible AMD Quark release as candidate 0 (the baseline), or builds a local Quark GPTQ baseline. Check `search.yaml`: no `judge.budget_bpw`, `judge.format_menu: [w4a16]`, and `--no-mixed-precision` as the last item of `toolset.qda`. Before the gate, load candidate 0 with the patched vLLM on four cards at once (TP1 each) and check that every `Loading weights took` stays under a minute: the tiny fixtures cannot show a slow MoE loader. The gate's `TASK.md` should confirm that build receipts are enabled. Apply the same overrides to gate and search so the judge executes agent builds through the configured Quark backend.
 
 Use the generated `TASK.md`, `quant-methods` skill and repository [Quark method guide](packages/qda-quark/src/qda_quark/wiki/method-selection.md) for method choices. Keep code and dependencies fixed, reserve all 8 GPUs exclusively, and monitor with `qda-agent status "$RUN/run"`. Set `judge.max_run_bytes` / `judge.min_free_bytes` for your available disk space. To stop early, send SIGTERM to the search main process so it can finalize `FINAL.json`.
 

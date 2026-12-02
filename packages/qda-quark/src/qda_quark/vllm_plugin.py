@@ -191,6 +191,10 @@ def make_moe_method(weight: dict, moe):
             super().create_weights(layer, *args, **kwargs)
 
             def loader(param, loaded_weight, weight_name, *a, **kw):
+                # Relabel on the parameter's device (the GPU): a 35B MoE has ~30k expert tensors, and these small
+                # integer ops on the CPU stall the load for tens of minutes once builds and engines share the host.
+                if param.device.type != "cpu":
+                    loaded_weight = loaded_weight.to(param.device, non_blocking=True)
                 if "zero_point" in weight_name:
                     if loaded_weight.count_nonzero().item():
                         raise ValueError("signed Quark INT4 expert requires zero point 0")
